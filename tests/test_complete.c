@@ -963,8 +963,14 @@ static void test_node_definitions(void) {
        one that makes a node commissionable */
     ASSERT_TRUE(iotdata_node_tlv_is_reportable(IOTDATA_NODE_TLV_SETTINGS), "settings can be asked for");
     ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_STATION), 2, "a station is a u16");
-    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_REPORT), IOTDATA_NODE_SETTINGS_REPORT_SIZE, "a report entry is fixed width");
-    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_RECEIVE), IOTDATA_NODE_SETTINGS_RECEIVE_SIZE, "a receive triple likewise");
+    /* A REPORT ENTRY IS VARIABLE WIDTH: a subject and as many rules as it carries. A fixed width
+       would have to be the maximum, so a subject with one rule would pay for every rule a build
+       allows. The rules themselves are fixed, which is what lets a reader walk them without a
+       count -- and a NONE rule is one byte rather than seven, because with no trigger to qualify
+       the other six say nothing. */
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_REPORT), IOTDATA_NODE_WIDTH_VARIABLE, "a report entry is variable width");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_TOTAL), 1, "and the completeness marker is one byte");
+    ASSERT_EQ(IOTDATA_NODE_SETTINGS_RULE_SIZE, 7, "a rule on the WIRE is seven bytes: a trigger and three u16");
     /* and no sentinel anywhere in it: a settings field always holds a value, so there is nothing
        for "unset" to mean and nothing a reader has to fall back to */
 #ifdef IOTDATA_NODE_SETTINGS_UNSET

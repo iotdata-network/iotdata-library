@@ -312,7 +312,8 @@
 #define IOTDATA_NODE_VARIANT_FIELD_PROPRIETARY 0x8000u
 /* Not a variant: what a malformed value reads as. Variant numbers are 0..14. */
 #define IOTDATA_NODE_VARIANT_NONE              0xFFu
-#define IOTDATA_NODE_VARIANT_FIELD_NONE        0xFFFFu
+/* FIELD_NONE was defined again here, identically. A redefinition to the same value is legal, so
+   nothing complained -- and it was one edit from being two different values that still compiled. */
 
 /* -------------------------------------------------------------------------
  * CONTROL keys (0x03)
@@ -363,6 +364,14 @@
 static inline bool iotdata_node_subject_is_type(const uint8_t subject) {
     return subject <= IOTDATA_TLV_TYPE_MAX;
 }
+
+/* THE INVERSE OF THE NAME, over the REPORTABLE types -- which is what a name is ever used to pick:
+   a subject for a reporting rule, on a console, in a config row or over the control channel. Driven
+   off iotdata_node_tlv_name() rather than a list of its own, so a type added there is addressable
+   by name without anyone remembering to say so twice. Returns the type, or -1.
+   Spelling is forgiving the way every other name in this tree is: case does not matter and '-' and
+   '_' are the same character. */
+static inline int iotdata_node_tlv_from_name(const char *const want);
 
 static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
     switch (type) {
@@ -518,6 +527,30 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_STATUS_SCOPE_CONTENT              0x20 /* the content table's entries                     */
 #define IOTDATA_NODE_STATUS_SCOPE_DEFAULT              (IOTDATA_NODE_STATUS_SCOPE_NODE | IOTDATA_NODE_STATUS_SCOPE_MESH)
 
+/* WHAT CHANGED, which is STATUS's `specific` vocabulary -- the second narrowing a reporting rule
+ * composes with its scope (see SETTINGS). A scope says WHICH PART of the status; this says which
+ * FACT in it moved, and it exists because "report STATUS when it changes" is not a sentence anybody
+ * means: a status changes continuously -- an uptime, a heap figure, a packet count -- and a rule
+ * that fired on all of it would be a cadence with extra steps.
+ *
+ * SO AN ON_CHANGE RULE FOR STATUS NAMES ITS FACT, and only a node that can tell when that fact
+ * moved may notify. The first of them is the one worth having unprompted: whether this node can
+ * persist its state at all, which is a HEALTH THRESHOLD -- NONE/OK/OVERSIZE/FAILING -- and which
+ * nothing used to read until it had already lost something. The others will arrive as modules gain
+ * the ability to notice; the numbers are a bitmask so a rule can ask for several. */
+#define IOTDATA_NODE_STATUS_SPECIFIC_PERSIST           0x0001 /* the persistence health crossed a level */
+
+/* CONFIG's scope, which is one bit and travels the same two ways every scope does: in a REQUEST,
+ * selecting what to answer with, and in a RULE, selecting what an unprompted report carries.
+ *
+ * IT WAS DEFINED TWICE OUTSIDE THE PROTOCOL -- once in iotdata_node_runtime.h and once again as
+ * `NODE_CONFIG_SCOPE_WRITTEN` in relay_node.h -- which is the same fault the audit records as S1
+ * about the peers tables: a wire value living in the implementations that happen to use it, where
+ * two of them can part company and the header that defines the wire says nothing. A scope is part
+ * of a subject's vocabulary, so it belongs here with STATUS's. */
+#define IOTDATA_NODE_CONFIG_SCOPE_ALL                  0x00 /* the whole table (the default)   */
+#define IOTDATA_NODE_CONFIG_SCOPE_WRITTEN              0x01 /* only the rows the last write named */
+
 /* --- 0x00..0x3F  any node -------------------------------------------------------------------- */
 
 #define IOTDATA_NODE_STATUS_UPTIME_S                   0x00 /* u32 seconds, this session                       */
@@ -546,6 +579,29 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_STATUS_IMAGE_STATE_ABORTED        0x5  /* probation ended without a verdict                */
 #define IOTDATA_NODE_STATUS_IMAGE_SLOT_FACTORY         0xE
 #define IOTDATA_NODE_STATUS_IMAGE_SLOT_UNKNOWN         0xF
+
+/* DOES THIS NODE RETAIN ANYTHING ACROSS A RESTART, and is it still managing to?
+ *
+ * The node state block is where a station id, a sequence number and a settings table live, and a
+ * store that cannot write is not a thing a node can notice on its own behalf: the write path
+ * refuses a partial image -- correctly -- counts the refusal, and returns a false that means
+ * "nothing dirty" and "too soon" as well. So the refusal has to be REPORTED, and this is the key
+ * that does it.
+ *
+ * NOT the same question as VERSION's CONFIG_PERSIST capability, and the near-name is deliberate:
+ * that one says "this node CAN retain its application config", which is what it IS. This says "its
+ * retention is working", which is how it is DOING. Capability in VERSION, health in STATUS, as
+ * everywhere else.
+ *
+ * OVERSIZE is the one worth having: the blocks a node registered do not fit its compiled ceiling,
+ * so it will never persist anything, and that is knowable at startup rather than after the first
+ * loss. A simulator carrying eight stations' settings against a 512-byte ceiling spent its life
+ * here and said nothing. */
+#define IOTDATA_NODE_STATUS_PERSIST                    0x10 /* u8, IOTDATA_NODE_STATUS_PERSIST_*               */
+#define IOTDATA_NODE_STATUS_PERSIST_NONE               0x00 /* no store: it retains nothing, by design         */
+#define IOTDATA_NODE_STATUS_PERSIST_OK                 0x01 /* a store, and it fits, and writes are landing    */
+#define IOTDATA_NODE_STATUS_PERSIST_OVERSIZE           0x02 /* the blocks exceed the ceiling: NEVER persists   */
+#define IOTDATA_NODE_STATUS_PERSIST_FAILING            0x03 /* it fits, but a write was refused anyway         */
 #define IOTDATA_NODE_STATUS_IMAGE_PACK(slot, state)    ((uint8_t)((((uint8_t)(slot) & 0x0Fu) << 4) | ((uint8_t)(state) & 0x0Fu)))
 #define IOTDATA_NODE_STATUS_IMAGE_SLOT_OF(v)           ((uint8_t)(((uint8_t)(v) >> 4) & 0x0Fu))
 #define IOTDATA_NODE_STATUS_IMAGE_STATE_OF(v)          ((uint8_t)((uint8_t)(v) & 0x0Fu))
@@ -588,7 +644,7 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  */
 
 /* -------------------------------------------------------------------------
- * STATUS table entries (the 0x11, 0x13 and 0x41 keys)
+ * STATUS table entries (the 0x0A, 0x0C, 0x0E and 0x51 keys)
  *
  * One key per table, repeated once per row, each carrying a fixed-width record. Repeated rather
  * than indexed because a kvr is a SEQUENCE, not a map: an index-as-key would make the key mean
@@ -736,15 +792,15 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
 }
 
 /* Reset reasons (STATUS_REASON). A node maps its platform's reason onto these. */
-#define IOTDATA_NODE_REASON_UNKNOWN        0x00
-#define IOTDATA_NODE_REASON_POWER_ON       0x01
-#define IOTDATA_NODE_REASON_SOFTWARE       0x02
-#define IOTDATA_NODE_REASON_WATCHDOG       0x03
-#define IOTDATA_NODE_REASON_BROWNOUT       0x04
-#define IOTDATA_NODE_REASON_PANIC          0x05
-#define IOTDATA_NODE_REASON_DEEPSLEEP      0x06
-#define IOTDATA_NODE_REASON_EXTERNAL       0x07
-#define IOTDATA_NODE_REASON_OTA            0x08
+#define IOTDATA_NODE_REASON_UNKNOWN       0x00
+#define IOTDATA_NODE_REASON_POWER_ON      0x01
+#define IOTDATA_NODE_REASON_SOFTWARE      0x02
+#define IOTDATA_NODE_REASON_WATCHDOG      0x03
+#define IOTDATA_NODE_REASON_BROWNOUT      0x04
+#define IOTDATA_NODE_REASON_PANIC         0x05
+#define IOTDATA_NODE_REASON_DEEPSLEEP     0x06
+#define IOTDATA_NODE_REASON_EXTERNAL      0x07
+#define IOTDATA_NODE_REASON_OTA           0x08
 
 /* -------------------------------------------------------------------------
  * CONFIG keys (0x05) -- the system half is RESERVED and EMPTY
@@ -756,9 +812,11 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * threshold, a calibration coefficient.
  *
  * So everything that used to be here has gone. PERIOD_<type> and STARTUP were reporting cadence,
- * which is protocol behaviour, and they are now the trigger record carried by
- * control(<subject>, set-trigger) -- one mechanism that serves a PROPRIETARY type as readily as a
- * system one, which a per-type CONFIG key never could.
+ * which is protocol behaviour, and they are now one REPORT key per subject in SETTINGS, carrying
+ * that subject's rule list -- one mechanism that serves a PROPRIETARY type as readily as a system
+ * one, which a per-type CONFIG key never could. (This said `control(<subject>, set-trigger)` for a
+ * generation after that action stopped existing, forty lines above the SETTINGS section that said
+ * so -- the protocol's own statement of itself, disagreeing with itself.)
  *
  * The system half (0x00..0x7F) is kept RESERVED rather than abolished. Nothing occupies it today
  * and a device puts its own settings in the proprietary half like any other proprietary key -- but
@@ -796,41 +854,224 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * it just told a manager.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_SETTINGS_STATION      0x00 /* u16. MUST persist: this is commissioning.        */
-#define IOTDATA_NODE_SETTINGS_REPORT       0x01 /* repeated, one per subject -- see below           */
-#define IOTDATA_NODE_SETTINGS_RECEIVE      0x02 /* [window:u16 s][interval:u16 m][offset:u16 m]     */
+#define IOTDATA_NODE_SETTINGS_STATION     0x00 /* u16. MUST persist: this is commissioning.        */
+#define IOTDATA_NODE_SETTINGS_REPORT      0x01 /* repeated, one per subject -- see below           */
+#define IOTDATA_NODE_SETTINGS_TOTAL       0x02 /* u8 completeness marker -- see below              */
 
 /*
- * REPORT entry, 9 bytes: WHEN this node emits one subject, and nothing about what it emits.
+ * A REPORT entry is ONE SUBJECT AND ITS RULES, and a rule is a complete statement rather than a
+ * field of a shared row:
  *
  *   [0]     u8   subject -- a TLV type, or a proprietary one
- *   [1:2]   u16  flags: which triggers are armed
- *   [3:4]   u16  period seconds -- the on-period cadence
- *   [5:6]   u16  change seconds -- the MINIMUM interval between on-change emissions, a flap guard
- *   [7:8]   u16  events -- a bitmask whose meaning the SUBJECT owns
+ *   [1..]        rules, each SEVEN bytes, as many as the record holds
+ *
+ * and a rule is
+ *
+ *   [0]     u8   trigger   -- ONE IOTDATA_NODE_TRIGGER_*, not a mask (seven bytes in all)
+ *   [1:2]   u16  period    -- MINUTES. ON_PERIOD: the cadence. ON_CHANGE: the floor between two
+ *                             emissions. AT_STARTUP: unused.
+ *   [3:4]   u16  scope     -- which PART of the subject this emission covers. The subject owns the
+ *                             vocabulary: STATUS's group bitmask, CONTENT's manifests-or-items,
+ *                             RECEIVE's window length in SECONDS.
+ *   [5:6]   u16  specific  -- a second narrowing WITHIN that, and again the subject's own: a kind
+ *                             of content, a set of events, a level, a threshold. It is called
+ *                             `specific` because it claims nothing else -- the only thing true of
+ *                             every subject's use of it is that the subject defines it.
+ *
+ * NO RULE COUNT, because a kvr record carries its own length: the rules are `(len - 1) / 7` where
+ * none of them is NONE. The same derivation CONTENT's RANGES makes.
+ *
+ * A RULE IS SEVEN BYTES EXCEPT A `NONE` RULE, WHICH IS ONE. With no trigger to qualify, the other
+ * seven say nothing, and a byte that says nothing has not earned its place on this radio. So a
+ * reader steps 1 on NONE and 8 otherwise -- which buys the tight erase (a subject with no rules is
+ * `len == 1`), lets a sender skip compacting an array with a hole in it, and leaves OMISSION free
+ * to keep its own distinct meaning:
+ *
+ *   subject ABSENT from a write     not mentioned: leave this subject's rules alone
+ *   subject PRESENT with no rules   assign: this subject now has none
+ *
+ * which a type that ASSIGNS STATE, with no add or remove verb, has to be able to tell apart. The
+ * same shape CONFIG already has, where a write names rows and the answer is just those rows.
+ *
+ * MINUTES, NOT SECONDS, for every period. This is an LPWAN: everything is budgeted in longer
+ * cycles, so sixteen bits of minutes is the right trade against sixteen of seconds (which cannot
+ * express a fortnight) and against twenty-four or thirty-two (which buy a fidelity nothing on this
+ * radio can use). The receive WINDOW stays in seconds, for the reason RECEIVE's own DELAY_S states:
+ * a span that small has to resolve finely, and it is a different kind of quantity from a cadence.
  *
  * The subject is inside the VALUE and the key repeats, rather than there being a key per subject.
  * That is what lets a PROPRIETARY type be scheduled at all: a per-subject key would have to be
  * allocated by the vendor and would be unknown to the library, so one implementation could not
  * serve both halves of the space. It is the same shape STATUS's table entries and VARIANT's
- * definitions take, for the same reason.
+ * definitions take, for the same reason -- and `scope` and `specific` are what give such a type
+ * somewhere to put its own narrowing, with nothing to register and no change here.
  *
- * FLAGS is u16 rather than u8 deliberately. Under the system/proprietary rule a u8 yields exactly
- * four system bits, and the four triggers defined here would have filled it on the day it shipped.
+ * TOTAL is a COMPLETENESS MARKER, not a count. How many records are in one TLV is derivable, so a
+ * count of them says nothing; what a reader cannot derive is whether it has them all. So the value
+ * is the number of subject records in the WHOLE answer, however many TLVs or frames it takes, and
+ * it is repeated in EVERY one of them -- a total carried only in the first fragment cannot report
+ * the loss of the first fragment. That is lighter than PARTIAL and sufficient here because each
+ * record names its own subject: a reader needs no cursor and no ordering, only a way to know when
+ * it is done.
  */
-#define IOTDATA_NODE_SETTINGS_REPORT_SIZE  9
-#define IOTDATA_NODE_SETTINGS_RECEIVE_SIZE 6
+/* SEVEN ON THE WIRE: a trigger byte and three u16. In RAM the same rule is EIGHT, because the
+   trigger is followed by a pad byte to align the first u16 -- and conflating the two is a mistake
+   that parses by luck for a single rule and then misreads every list of two. The wire number is
+   the one that belongs in a protocol header; sizeof() is the other one and says so itself. */
+#define IOTDATA_NODE_SETTINGS_RULE_SIZE   7 /* a rule, except NONE, which is 1 */
+#define IOTDATA_NODE_SETTINGS_REPORT_HEAD 1 /* the subject byte, before the rules */
 
-#define IOTDATA_NODE_REPORT_AT_STARTUP     0x0001u /* once, at boot                                    */
-#define IOTDATA_NODE_REPORT_ON_PERIOD      0x0002u /* on a cadence; `period` says how often            */
-#define IOTDATA_NODE_REPORT_ON_CHANGE      0x0004u /* a value that was X is now Y; `change` rate-limits */
-#define IOTDATA_NODE_REPORT_ON_EVENT       0x0008u /* something happened; `events` says which          */
-#define IOTDATA_NODE_REPORT_PROPRIETARY    0x0100u /* the upper half of the flags is the implementer's */
+/* ONE TRIGGER PER RULE, so this is an ENUM and not a bitmask -- which is what makes a u8 enough.
+   As a per-subject mask it had to be u16: under the system/proprietary rule a u8 yields exactly
+   four system bits and these four would have filled it on the day it shipped. As one-per-rule there
+   are 0x00..0x7F to grow into and 0x80 up for the implementer, which never fills. A subject that
+   reports at startup AND on a period is two rules, and says more that way, because the two can
+   carry different scopes. */
+#define IOTDATA_NODE_TRIGGER_NONE         0x00 /* no rule here. On the wire, a one-byte rule.      */
+#define IOTDATA_NODE_TRIGGER_AT_STARTUP   0x01 /* once, at boot; `period` unused                   */
+#define IOTDATA_NODE_TRIGGER_ON_PERIOD    0x02 /* on a cadence; `period` says how often            */
+#define IOTDATA_NODE_TRIGGER_ON_CHANGE    0x03 /* a value that was X is now Y; `period` is a floor */
+#define IOTDATA_NODE_TRIGGER_ON_EVENT     0x04 /* something happened; `specific` says which        */
+#define IOTDATA_NODE_TRIGGER_PROPRIETARY  0x80 /* 0x80 and up is the implementer's                 */
+
+/* =======================================================================================
+ * THE TWO TABLES, which are here because this is where the vocabularies are DEFINED.
+ *
+ * A reporting rule has four fields and three of them are vocabularies: the trigger, which is this
+ * protocol's, and `scope` and `specific`, which belong to the SUBJECT. Scattered across the
+ * subjects they describe, nobody can review them; so they are written out once, here, beside the
+ * constants. If a table below disagrees with the code under it, the code is wrong -- this is the
+ * normative statement and the test documents in iotdata-testing say only what is TESTED.
+ *
+ * ---------------------------------------------------------------------------------------
+ * TABLE 1: THE TRIGGERS -- what each means, who drives it, and what is missing
+ *
+ *   trigger      period means      driven by                      state
+ *   -----------  ----------------  -----------------------------  -----------------------------
+ *   AT_STARTUP   (unused)          the SCHEDULER, once per cold   WORKS. Spread across
+ *                                  boot, offset into the startup  STARTUP_BACKOFF_MS so a fleet
+ *                                  window                         does not announce in one second
+ *   ON_PERIOD    the cadence       the SCHEDULER, from its own     WORKS. First one carries this
+ *                                  continuous clock                node's phase, and keeps it
+ *   ON_CHANGE    a FLOOR between   the MODULE: it alone knows      WORKS where a module notifies.
+ *                two emissions     something changed, and tells    See table 2 for which do.
+ *                                  schedule_changed()
+ *   ON_EVENT     a FLOOR           the MODULE, via                 GAP: nothing in the tree
+ *                                  schedule_event()                notifies one yet. The scheduler
+ *                                                                  half is built and tested; no
+ *                                                                  subject has enumerated its
+ *                                                                  events. First candidate is
+ *                                                                  DIAGNOSTICS -- a record was
+ *                                                                  written -- which needs the
+ *                                                                  recorder able to notify.
+ *   PROPRIETARY  the implementer's the implementer's               NOT SCHEDULED by this code: a
+ *                                                                  trigger from a newer manager is
+ *                                                                  not ours to interpret, so it is
+ *                                                                  stored, reported back, and
+ *                                                                  never fired.
+ *
+ * EVERY TRIGGER IS AVAILABLE TO EVERY SUBJECT, and that is deliberate rather than tidy. Several
+ * combinations are meaningless today -- CONTROL on a period says a thing that does not change --
+ * but the mechanism is generic and refusing a rule because this author could not imagine a use is
+ * how a protocol acquires a special case it cannot remove. The worked case for the apparently
+ * useless one: a sensor HOT-PLUGGED with a new device changes its own control inventory, and then
+ * CONTROL on-change is exactly right. What a subject needs is a NOTIFIER, not permission.
+ *
+ * ---------------------------------------------------------------------------------------
+ * TABLE 2: PER SUBJECT -- the scope and specific vocabularies, and what is seeded
+ *
+ * `seeded` is what iotdata_node_settings_defaults() installs. Anything not seeded can still be set
+ * by a manager; the column says what a node does out of the box, not what it permits.
+ *
+ *   subject      scope                        specific                    seeded
+ *   -----------  ---------------------------  --------------------------  ----------------------
+ *   RECEIVE      the WINDOW LENGTH, SECONDS   -- none defined             on-period:360m/5
+ *   0x00         -- a MAGNITUDE, not a mask,  (a class of traffic the     (and the report REFUSES:
+ *                and the one scope that is    window admits is the        no builder anywhere --
+ *                not a selector               obvious candidate)         H1)
+ *   VERSION      -- none defined              -- none defined             at-startup
+ *   0x01         (an identity has no parts)
+ *   VARIANT      VARIANT_WANT_ENTRY |         -- none defined             at-startup
+ *   0x02         VARIANT_WANT_NAMES
+ *   CONTROL      -- none defined              -- none defined             (nothing)
+ *   0x03         (an inventory has no parts)  (see TABLE 1 on hot-plug)
+ *   STATUS       STATUS_SCOPE_* bitmask:      STATUS_SPECIFIC_PERSIST:    on-period:360m,
+ *   0x04         NODE|MESH|PEERS|FILTERS|     the persistence health      on-change:1m
+ *                MESH_PEERS|CONTENT           crossed a level. A STATUS   /NODE/PERSIST
+ *                                             on-change rule MUST name
+ *                                             a fact: a status changes
+ *                                             continuously and a rule
+ *                                             on all of it is a cadence
+ *                                             with extra steps.
+ *   CONFIG       CONFIG_SCOPE_ALL |           -- none defined             on-change:0m/WRITTEN
+ *   0x05         CONFIG_SCOPE_WRITTEN         (a row id would be a        (the rows that moved,
+ *                                             natural one)                not the whole table)
+ *   DIAGNOSTICS  a SEVERITY FLOOR             a CATEGORY or SOURCE        (nothing)
+ *   0x06         -- "errors and worse" is     -- which subsystem or
+ *                which PART of the record     sensor produced it, which
+ *                stream, so it is the scope   is a kind WITHIN that
+ *                [NOT DEFINED YET]            [NOT DEFINED YET]
+ *   CONTENT      manifests | items -- and     a KIND: OTA, coredump,      (nothing: H2)
+ *   0x07         the distinction matters,     snapshot, thumbnail
+ *                because HOLDING content is   [NOT DEFINED YET]
+ *                not OFFERING it
+ *                [NOT DEFINED YET]
+ *   DISCRIM.     n/a -- not reportable        n/a                         n/a
+ *   0x08
+ *   SETTINGS     STATION | REPORT (the        -- none defined             on-change:0m
+ *   0x09         selection a read may name)
+ *
+ *   0x20..0x3E   the implementer's            the implementer's           n/a
+ *   vendor       -- and this is what the two escape hatches are FOR. A vendor subject gets a
+ *                persisted rule table, four triggers, rate limiting, coalescing and paging for the
+ *                price of a builder, a dirty flag and one notify call, with nothing to register in
+ *                this header. If that is not true of it, the MECHANISM is wrong, not the subject.
+ *
+ * FIVE VOCABULARIES ARE NOT DEFINED YET and are marked so rather than left blank, because an
+ * undefined vocabulary and an empty one are different: a subject with no scope is one where the
+ * question does not arise (an identity has no parts), and a subject marked NOT DEFINED YET is one
+ * where it does and nobody has answered it.
+ * ======================================================================================= */
+
+static inline const char *iotdata_node_trigger_str(const uint8_t trigger) {
+    switch (trigger) {
+    case IOTDATA_NODE_TRIGGER_NONE:
+        return "none";
+    case IOTDATA_NODE_TRIGGER_AT_STARTUP:
+        return "at-startup";
+    case IOTDATA_NODE_TRIGGER_ON_PERIOD:
+        return "on-period";
+    case IOTDATA_NODE_TRIGGER_ON_CHANGE:
+        return "on-change";
+    case IOTDATA_NODE_TRIGGER_ON_EVENT:
+        return "on-event";
+    default:
+        return (trigger >= IOTDATA_NODE_TRIGGER_PROPRIETARY) ? "proprietary" : "unknown";
+    }
+}
+
+/* THE INVERSE OF THE NAME, from the same list, so a trigger added above is addressable by text
+   without anyone remembering to say so twice. Returns the trigger, or NONE for a word that is not
+   one -- which is a refusal, since NONE is not a trigger anybody writes.
+   Spelling is forgiving in exactly the way every other name in this tree is: case does not matter
+   and '-' and '_' are the same character. */
+static inline uint8_t iotdata_node_trigger_from_str(const char *const want) {
+    if (want == NULL)
+        return IOTDATA_NODE_TRIGGER_NONE;
+    for (uint8_t t = IOTDATA_NODE_TRIGGER_AT_STARTUP; t <= IOTDATA_NODE_TRIGGER_ON_EVENT; t++) {
+        const char *a = iotdata_node_trigger_str(t), *b = want;
+        while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
+            a++, b++;
+        if (*a == '\0' && *b == '\0')
+            return t;
+    }
+    return IOTDATA_NODE_TRIGGER_NONE;
+}
 
 /* A node MUST NOT count a monotonically-varying value -- an uptime, a lifetime, a counter -- as a
-   change for the purposes of ON_CHANGE. The subscription is per-subject and cannot say "watch this
-   key", so the discrimination is an obligation on the emitter: wire ON_CHANGE to a continuously
-   varying report and it becomes a flood rather than a notification. */
+   change for the purposes of ON_CHANGE. A rule is per subject and cannot say "watch this key", so
+   the discrimination is an obligation on the emitter: wire ON_CHANGE to a continuously varying
+   report and it becomes a flood rather than a notification. */
 
 static inline void iotdata_node_settings_put_u16(uint8_t *const b, const size_t at, const uint16_t v) {
     b[at] = (uint8_t)(v >> 8);
@@ -918,6 +1159,11 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_status[] = {
     { IOTDATA_NODE_STATUS_CONTENT_COUNT, 1, "content_count" },
     { IOTDATA_NODE_STATUS_CONTENT_ENTRY, IOTDATA_NODE_STATUS_CONTENT_ENTRY_SIZE, "content" },
     { IOTDATA_NODE_STATUS_IMAGE, 1, "image" },
+    /* ADDED WITH THE KEY AND NOT AFTER IT. This row was missed when PERSIST was defined, and the
+       key then existed on the wire with no name: the relay's own suite caught it the moment a
+       builder actually emitted one ("every key is a known one"), and until then no reader could
+       have named it either. A key without a keydef is a key nothing can render. */
+    { IOTDATA_NODE_STATUS_PERSIST, 1, "persist" },
     /* the mesh (0x40..0x7F) -- absent on a node that does not run one */
     { IOTDATA_NODE_STATUS_MESH_STATE, 1, "mesh_state" },
     { IOTDATA_NODE_STATUS_MESH_PARENT, 2, "mesh_parent" },
@@ -947,8 +1193,10 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_config[] = {
 
 static const iotdata_node_keydef_t iotdata_node_tlv_keys_settings[] = {
     { IOTDATA_NODE_SETTINGS_STATION, 2, "station" },
-    { IOTDATA_NODE_SETTINGS_REPORT, IOTDATA_NODE_SETTINGS_REPORT_SIZE, "report" },
-    { IOTDATA_NODE_SETTINGS_RECEIVE, IOTDATA_NODE_SETTINGS_RECEIVE_SIZE, "receive" },
+    /* VARIABLE: a subject and as many rules as it carries, which is the point -- a fixed width
+       would have to be the maximum and a subject with one rule would pay for eight. */
+    { IOTDATA_NODE_SETTINGS_REPORT, IOTDATA_NODE_WIDTH_VARIABLE, "report" },
+    { IOTDATA_NODE_SETTINGS_TOTAL, 1, "total" },
 };
 
 static const iotdata_node_keydef_t iotdata_node_tlv_keys_diagnostics[] = {
@@ -983,6 +1231,22 @@ static inline const char *iotdata_node_tlv_name(const uint8_t type) {
     default:
         return NULL; /* proprietary or unassigned */
     }
+}
+
+static inline int iotdata_node_tlv_from_name(const char *const want) {
+    if (want == NULL)
+        return -1;
+    for (uint8_t t = 0; t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++) {
+        const char *const n = iotdata_node_tlv_name(t);
+        if (n == NULL || !iotdata_node_tlv_is_reportable(t))
+            continue;
+        const char *a = n, *b = want;
+        while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
+            a++, b++;
+        if (*a == '\0' && *b == '\0')
+            return (int)t;
+    }
+    return -1;
 }
 
 static inline const iotdata_node_keydef_t *iotdata_node_tlv_keys(const uint8_t type, size_t *count) {
@@ -1054,6 +1318,21 @@ static inline const char *iotdata_node_tlv_status_reason_str(const uint8_t reaso
         return "external";
     case IOTDATA_NODE_REASON_OTA:
         return "ota";
+    default:
+        return "unknown";
+    }
+}
+
+static inline const char *iotdata_node_tlv_status_persist_str(const uint8_t persist) {
+    switch (persist) {
+    case IOTDATA_NODE_STATUS_PERSIST_NONE:
+        return "none";
+    case IOTDATA_NODE_STATUS_PERSIST_OK:
+        return "ok";
+    case IOTDATA_NODE_STATUS_PERSIST_OVERSIZE:
+        return "oversize";
+    case IOTDATA_NODE_STATUS_PERSIST_FAILING:
+        return "failing";
     default:
         return "unknown";
     }
