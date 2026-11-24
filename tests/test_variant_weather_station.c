@@ -2,9 +2,10 @@
  * IoT Sensor Telemetry Protocol
  * Copyright(C) 2026 Matthew Gream (https://libiotdata.org)
  *
- * test_default.c - test suite for default variant map
+ * test_variant_weather_station.c - test suite for the built-in weather_station variant map
  *
- * Exercises all 12 fields in the default weather station variant,
+ * Exercises all 12 fields of the built-in weather station variant
+ * (IOTDATA_VARIANT_MAPS_WEATHER_STATION),
  * plus standalone field types, boundary conditions, quantisation
  * accuracy, JSON round-trip, TLV, print, and dump.
  */
@@ -1117,7 +1118,7 @@ static void test_packet_sizes(void) {
  * =========================================================================*/
 
 int main(void) {
-    printf("\n=== iotdata — default variant test suite ===\n\n");
+    printf("\n=== iotdata — weather_station variant test suite ===\n\n");
 
     /* Section 1: individual fields */
     printf("  --- Individual field round-trips ---\n");

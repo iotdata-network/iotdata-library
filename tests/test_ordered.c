@@ -11,7 +11,7 @@
  * freedom to encode or read in any order.
  *
  * This suite covers what only this mode can do and what only this mode
- * refuses.  The shared suites (test_default, test_custom, test_complete,
+ * refuses.  The shared suites (test_variant_weather_station, test_variant_custom, test_complete,
  * test_failures) cover the field semantics both modes share.
  *
  * Compile:

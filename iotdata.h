@@ -18,9 +18,15 @@
  *
  * Compile-time options (define BEFORE including this header):
  *
- *   IOTDATA_VARIANT_MAPS_DEFAULT   Default variant maps (weather station)
- *   IOTDATA_VARIANT_MAPS <sym>     Custom variant maps array symbol
- *   IOTDATA_VARIANT_MAPS_COUNT <n> Number of entries in custom maps
+ *   THE VARIANT MAPS -- exactly ONE of these three must be defined. There is no
+ *   default, and iotdata.c refuses to compile without one of them:
+ *     IOTDATA_VARIANT_MAPS <sym> + IOTDATA_VARIANT_MAPS_COUNT <n>
+ *                                  An external variant suite
+ *     IOTDATA_VARIANT_MAPS_WEATHER_STATION
+ *                                  The built-in single weather_station map
+ *     IOTDATA_VARIANT_MAPS_NOT_INSTALLED
+ *                                  No maps at all: a TLV-only node
+ *
  *   IOTDATA_OPERATE_ORDERED        Operate encoding/decoding in ordered mode
  *   IOTDATA_OPERATE_ORDERED_COMPLETE ... and require all fields accounted for
  *   IOTDATA_ENABLE_SELECTIVE       Only compile explicitly enabled elements
@@ -70,7 +76,7 @@ typedef float iotdata_float_t;
  * Fields
  * -------------------------------------------------------------------------*/
 
-#if defined(IOTDATA_VARIANT_MAPS_DEFAULT)
+#if defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION)
 #define IOTDATA_ENABLE_TLV
 #define IOTDATA_ENABLE_BATTERY
 #define IOTDATA_ENABLE_LINK

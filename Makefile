@@ -7,11 +7,11 @@
 # Targets:
 #   all           - Build library and both test suites
 #   tests         - Build and run all tests
-#   test-default  - Build and run default variant tests
-#   test-custom   - Build and run custom variant tests
+#   test-variant-weather-station - Build and run built-in weather_station variant tests
+#   test-variant-custom   - Build and run custom variant tests
 #   test-complete - Build and run comprehensive all-field-type tests
 #   test-failures - Build and run failure oriented tests
-#   test-example  - Build and run example default variant test
+#   test-example  - Build and run the example demo (NB: runs forever, 30s cadence)
 #   test-versions - Build and run all compile-time variant smoke tests
 #   minimal       - Build and show full versus minimal build sizes (native)
 #   minimal-esp32 - Build and show full versus minimal build sizes (esp32 cross)
@@ -21,9 +21,14 @@
 #   prettier      - Run prettier across the documentation (*.md)
 #
 # Compile-time options (pass via EXTRA=):
-#   IOTDATA_VARIANT_MAPS_DEFAULT   Default variant maps (weather station)
-#   IOTDATA_VARIANT_MAPS <sym>     Custom variant maps array symbol
-#   IOTDATA_VARIANT_MAPS_COUNT <n> Number of entries in custom maps
+#   THE VARIANT MAPS -- exactly ONE of these three, there is no default:
+#     IOTDATA_VARIANT_MAPS <sym> + IOTDATA_VARIANT_MAPS_COUNT <n>
+#                                  An external variant suite
+#     IOTDATA_VARIANT_MAPS_WEATHER_STATION
+#                                  The built-in single weather_station map
+#     IOTDATA_VARIANT_MAPS_NOT_INSTALLED
+#                                  No maps at all: a TLV-only node
+#
 #   IOTDATA_ENABLE_SELECTIVE       Only compile explicitly enabled elements
 #   IOTDATA_ENABLE_xxx             Enable individual field types
 #   IOTDATA_ENABLE_TLV             Enable TLV
@@ -78,7 +83,7 @@ LIBS      = -lm -lcjson
 LIBS_NOJSON = -lm
 LIBS_NOJSON_NO_MATH =
 LIBS_NO_MATH=-lcjson
-EXTRA   ?= -DIOTDATA_VARIANT_MAPS_DEFAULT
+EXTRA   ?= -DIOTDATA_VARIANT_MAPS_WEATHER_STATION
 
 CC_MACHINE := $(shell $(CC) -dumpmachine)
 ifneq ($(findstring x86_64,$(CC_MACHINE)),)
@@ -100,10 +105,10 @@ LIB_OBJ    = iotdata.o
 LIB_HDR    = iotdata.h iotdata_node.h iotdata_mesh.h iotdata_fields.h iotdata_fields_generated.h iotdata_fields_tlv.h iotdata_fields_impl_image.h
 LIB_STATIC = libiotdata.a
 
-TEST_DEFAULT_SRC = tests/test_default.c
-TEST_DEFAULT_BIN = tests/test_default
-TEST_CUSTOM_SRC  = tests/test_custom.c
-TEST_CUSTOM_BIN  = tests/test_custom
+TEST_VARIANT_WEATHER_STATION_SRC = tests/test_variant_weather_station.c
+TEST_VARIANT_WEATHER_STATION_BIN = tests/test_variant_weather_station
+TEST_VARIANT_CUSTOM_SRC  = tests/test_variant_custom.c
+TEST_VARIANT_CUSTOM_BIN  = tests/test_variant_custom
 TEST_COMPLETE_SRC = tests/test_complete.c
 TEST_COMPLETE_BIN = tests/test_complete
 TEST_EXAMPLE_SRC = tests/test_example.c
@@ -116,7 +121,7 @@ TEST_FIELDS_SRC  = tests/test_fields.c
 TEST_FIELDS_BIN  = tests/test_fields
 TEST_VERSION_SRC = tests/test_version.c
 
-MAPS_DEFAULT   = -DIOTDATA_VARIANT_MAPS_DEFAULT
+MAPS_WEATHER_STATION   = -DIOTDATA_VARIANT_MAPS_WEATHER_STATION
 MAPS_CUSTOM    = -DIOTDATA_VARIANT_MAPS=custom_variants -DIOTDATA_VARIANT_MAPS_COUNT=3
 MAPS_COMPLETE  = -DIOTDATA_VARIANT_MAPS=complete_variants -DIOTDATA_VARIANT_MAPS_COUNT=3
 MAPS_FAILURES  = -DIOTDATA_VARIANT_MAPS=failure_variants -DIOTDATA_VARIANT_MAPS_COUNT=3
@@ -124,9 +129,9 @@ MAPS_ORDERED   = -DIOTDATA_VARIANT_MAPS=ordered_variants -DIOTDATA_VARIANT_MAPS_
 MAPS_FIELDS    = -DIOTDATA_VARIANT_MAPS=field_variants -DIOTDATA_VARIANT_MAPS_COUNT=3
 CFLAGS_ORDERED = -DIOTDATA_OPERATE_ORDERED
 
-SUITES_DEFERRED = $(TEST_DEFAULT_BIN) $(TEST_CUSTOM_BIN) $(TEST_COMPLETE_BIN) $(TEST_FAILURES_BIN) \
+SUITES_DEFERRED = $(TEST_VARIANT_WEATHER_STATION_BIN) $(TEST_VARIANT_CUSTOM_BIN) $(TEST_COMPLETE_BIN) $(TEST_FAILURES_BIN) \
     $(TEST_FIELDS_BIN)
-SUITES_ORDERED  = tests/test_default_ordered tests/test_custom_ordered \
+SUITES_ORDERED  = tests/test_variant_weather_station_ordered tests/test_variant_custom_ordered \
     tests/test_complete_ordered tests/test_failures_ordered tests/test_fields_ordered \
     $(TEST_ORDERED_BIN)
 
@@ -151,7 +156,7 @@ VERSION_BINS = \
 
 ################################################################################
 
-all: lib $(TEST_DEFAULT_BIN) $(TEST_CUSTOM_BIN) $(TEST_COMPLETE_BIN) $(TEST_FAILURES_BIN) $(TEST_FIELDS_BIN) $(TEST_ORDERED_BIN) $(TEST_EXAMPLE_BIN)
+all: lib $(TEST_VARIANT_WEATHER_STATION_BIN) $(TEST_VARIANT_CUSTOM_BIN) $(TEST_COMPLETE_BIN) $(TEST_FAILURES_BIN) $(TEST_FIELDS_BIN) $(TEST_ORDERED_BIN) $(TEST_EXAMPLE_BIN)
 
 ################################################################################
 
@@ -221,10 +226,10 @@ generate-check: $(GENERATOR_DEPS)
 
 ################################################################################
 
-$(TEST_DEFAULT_BIN): $(TEST_DEFAULT_SRC) $(LIB_HDR) $(LIB_SRC)
-	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_DEFAULT) $(TEST_DEFAULT_SRC) $(LIB_SRC) $(LIBS) -o $@
-$(TEST_CUSTOM_BIN): $(TEST_CUSTOM_SRC) $(LIB_HDR) $(LIB_SRC)
-	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_CUSTOM) $(TEST_CUSTOM_SRC) $(LIB_SRC) $(LIBS) -o $@
+$(TEST_VARIANT_WEATHER_STATION_BIN): $(TEST_VARIANT_WEATHER_STATION_SRC) $(LIB_HDR) $(LIB_SRC)
+	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_WEATHER_STATION) $(TEST_VARIANT_WEATHER_STATION_SRC) $(LIB_SRC) $(LIBS) -o $@
+$(TEST_VARIANT_CUSTOM_BIN): $(TEST_VARIANT_CUSTOM_SRC) $(LIB_HDR) $(LIB_SRC)
+	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_CUSTOM) $(TEST_VARIANT_CUSTOM_SRC) $(LIB_SRC) $(LIBS) -o $@
 $(TEST_COMPLETE_BIN): $(TEST_COMPLETE_SRC) $(LIB_HDR) $(LIB_SRC)
 	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_COMPLETE) $(TEST_COMPLETE_SRC) $(LIB_SRC) $(LIBS) -o $@
 $(TEST_FAILURES_BIN): $(TEST_FAILURES_SRC) $(LIB_HDR) $(LIB_SRC)
@@ -232,10 +237,10 @@ $(TEST_FAILURES_BIN): $(TEST_FAILURES_SRC) $(LIB_HDR) $(LIB_SRC)
 $(TEST_FIELDS_BIN): $(TEST_FIELDS_SRC) $(LIB_HDR) $(LIB_SRC)
 	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_FIELDS) $(TEST_FIELDS_SRC) $(LIB_SRC) $(LIBS) -o $@
 
-tests/test_default_ordered: $(TEST_DEFAULT_SRC) $(LIB_HDR) $(LIB_SRC)
-	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_DEFAULT) $(CFLAGS_ORDERED) $(TEST_DEFAULT_SRC) $(LIB_SRC) $(LIBS) -o $@
-tests/test_custom_ordered: $(TEST_CUSTOM_SRC) $(LIB_HDR) $(LIB_SRC)
-	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_CUSTOM) $(CFLAGS_ORDERED) $(TEST_CUSTOM_SRC) $(LIB_SRC) $(LIBS) -o $@
+tests/test_variant_weather_station_ordered: $(TEST_VARIANT_WEATHER_STATION_SRC) $(LIB_HDR) $(LIB_SRC)
+	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_WEATHER_STATION) $(CFLAGS_ORDERED) $(TEST_VARIANT_WEATHER_STATION_SRC) $(LIB_SRC) $(LIBS) -o $@
+tests/test_variant_custom_ordered: $(TEST_VARIANT_CUSTOM_SRC) $(LIB_HDR) $(LIB_SRC)
+	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_CUSTOM) $(CFLAGS_ORDERED) $(TEST_VARIANT_CUSTOM_SRC) $(LIB_SRC) $(LIBS) -o $@
 tests/test_complete_ordered: $(TEST_COMPLETE_SRC) $(LIB_HDR) $(LIB_SRC)
 	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_COMPLETE) $(CFLAGS_ORDERED) $(TEST_COMPLETE_SRC) $(LIB_SRC) $(LIBS) -o $@
 tests/test_failures_ordered: $(TEST_FAILURES_SRC) $(LIB_HDR) $(LIB_SRC)
@@ -246,10 +251,10 @@ tests/test_fields_ordered: $(TEST_FIELDS_SRC) $(LIB_HDR) $(LIB_SRC)
 $(TEST_ORDERED_BIN): $(TEST_ORDERED_SRC) $(LIB_HDR) $(LIB_SRC)
 	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(MAPS_ORDERED) $(CFLAGS_ORDERED) $(TEST_ORDERED_SRC) $(LIB_SRC) $(LIBS) -o $@
 
-test-default: $(TEST_DEFAULT_BIN)
-	./$(TEST_DEFAULT_BIN)
-test-custom: $(TEST_CUSTOM_BIN)
-	./$(TEST_CUSTOM_BIN)
+test-variant-weather-station: $(TEST_VARIANT_WEATHER_STATION_BIN)
+	./$(TEST_VARIANT_WEATHER_STATION_BIN)
+test-variant-custom: $(TEST_VARIANT_CUSTOM_BIN)
+	./$(TEST_VARIANT_CUSTOM_BIN)
 test-complete: $(TEST_COMPLETE_BIN)
 	./$(TEST_COMPLETE_BIN)
 test-failures: $(TEST_FAILURES_BIN)
@@ -322,7 +327,7 @@ test-versions: $(VERSION_BINS)
 ################################################################################
 
 $(TEST_EXAMPLE_BIN): $(TEST_EXAMPLE_SRC) $(LIB_HDR) $(LIB_SRC)
-	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(CFLAGS_STACK_USAGE) -DIOTDATA_VARIANT_MAPS_DEFAULT $(TEST_EXAMPLE_SRC) $(LIB_SRC) $(LIBS) -o $(TEST_EXAMPLE_BIN)
+	$(CC) $(CFLAGS) $(CFLAGS_TEST) $(CFLAGS_STACK_USAGE) -DIOTDATA_VARIANT_MAPS_WEATHER_STATION $(TEST_EXAMPLE_SRC) $(LIB_SRC) $(LIBS) -o $(TEST_EXAMPLE_BIN)
 
 test-example: $(TEST_EXAMPLE_BIN)
 	./$(TEST_EXAMPLE_BIN)
@@ -371,7 +376,7 @@ test-16bit:
 		for ax in $(AVR_AXES); do \
 			af=""; [ "$$ax" = none ] || for one in $$(echo $$ax | tr '+' ' '); do af="$$af -DIOTDATA_$$one"; done; \
 			n=$$((n+1)); \
-			$(AVR_CC) $(AVR_FLAGS) -DIOTDATA_VARIANT_MAPS_DEFAULT $$bf $$af -c $(LIB_SRC) -o /dev/null || { \
+			$(AVR_CC) $(AVR_FLAGS) -DIOTDATA_VARIANT_MAPS_WEATHER_STATION $$bf $$af -c $(LIB_SRC) -o /dev/null || { \
 				echo "  FAIL library $$base + $$ax"; fail=$$((fail+1)); }; \
 		done; \
 	done; \
@@ -397,9 +402,9 @@ prettier:
 	prettier --write $$(find . -name build -prune -o \( -name '*.md' \) -print)
 
 clean:
-	rm -f $(LIB_OBJ) $(LIB_STATIC) $(TEST_DEFAULT_BIN) $(TEST_CUSTOM_BIN) $(TEST_COMPLETE_BIN) $(TEST_FAILURES_BIN) $(TEST_EXAMPLE_BIN) $(VERSION_BINS) $(MINIMAL_OBJ) $(STACK_USAGE_FILE_LIST)
+	rm -f $(LIB_OBJ) $(LIB_STATIC) $(TEST_VARIANT_WEATHER_STATION_BIN) $(TEST_VARIANT_CUSTOM_BIN) $(TEST_COMPLETE_BIN) $(TEST_FAILURES_BIN) $(TEST_EXAMPLE_BIN) $(VERSION_BINS) $(MINIMAL_OBJ) $(STACK_USAGE_FILE_LIST)
 
-.PHONY: all test-default test-custom test-complete test-failures test-suites test-example test-versions test-selective test-16bit tests lib format clean minimal
+.PHONY: all test-variant-weather-station test-variant-custom test-complete test-failures test-suites test-example test-versions test-selective test-16bit tests lib format clean minimal
 
 ################################################################################
 
@@ -410,11 +415,11 @@ stack-usage:
 
 minimal:
 	@echo "--- Complete library (platform) ---"
-	$(CC) $(CFLAGS) -DIOTDATA_VARIANT_MAPS_DEFAULT -c $(LIB_SRC) -o iotdata_platform_full.o
+	$(CC) $(CFLAGS) -DIOTDATA_VARIANT_MAPS_WEATHER_STATION -c $(LIB_SRC) -o iotdata_platform_full.o
 	@size iotdata_platform_full.o
 	@echo "--- Minimal encoder (platform) (battery + environment, integer-only) ---"
 	$(CC) $(CFLAGS) $(CFLAGS_NO_FLOATING_POINT) \
-		-DIOTDATA_NO_DECODE \
+		-DIOTDATA_NO_DECODE -DIOTDATA_VARIANT_MAPS_NOT_INSTALLED \
 		-DIOTDATA_ENABLE_SELECTIVE -DIOTDATA_ENABLE_BATTERY -DIOTDATA_ENABLE_ENVIRONMENT \
 		-DIOTDATA_NO_JSON -DIOTDATA_NO_DUMP -DIOTDATA_NO_PRINT \
 		-DIOTDATA_NO_FLOATING -DIOTDATA_NO_ERROR_STRINGS -DIOTDATA_NO_CHECKS_STATE -DIOTDATA_NO_CHECKS_TYPES \
@@ -431,11 +436,11 @@ ESP_CFLAGS_BASE = -march=rv32imc -mabi=ilp32 -Os
 
 minimal-esp32:
 	@echo "--- Complete library (esp32c3) (no JSON) ---"
-	$(ESP_CC) $(ESP_CFLAGS_BASE) -DIOTDATA_NO_JSON -c $(LIB_SRC) -o iotdata_esp32c3_full.o
+	$(ESP_CC) $(ESP_CFLAGS_BASE) -DIOTDATA_NO_JSON -DIOTDATA_VARIANT_MAPS_WEATHER_STATION -c $(LIB_SRC) -o iotdata_esp32c3_full.o
 	@riscv32-esp-elf-size iotdata_esp32c3_full.o
 	@echo "--- Minimal encoder (esp32c3) (battery + environment, integer-only) ---"
 	$(ESP_CC) $(ESP_CFLAGS_BASE) \
-		-DIOTDATA_NO_DECODE \
+		-DIOTDATA_NO_DECODE -DIOTDATA_VARIANT_MAPS_NOT_INSTALLED \
 		-DIOTDATA_ENABLE_SELECTIVE -DIOTDATA_ENABLE_BATTERY -DIOTDATA_ENABLE_ENVIRONMENT \
 		-DIOTDATA_NO_JSON -DIOTDATA_NO_DUMP -DIOTDATA_NO_PRINT \
 		-DIOTDATA_NO_FLOATING -DIOTDATA_NO_ERROR_STRINGS -DIOTDATA_NO_CHECKS_STATE -DIOTDATA_NO_CHECKS_TYPES \

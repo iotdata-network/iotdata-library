@@ -21,7 +21,7 @@ make test-16bit      # 24 avr-gcc compiles, where int is 16 bits
 make generate-check  # the generated field code is reproducible
 ```
 
-Individually: `make test-default`, `test-custom`, `test-complete`,
+Individually: `make test-variant-weather-station`, `test-variant-custom`, `test-complete`,
 `test-failures`, `test-fields`, `test-ordered`, `test-example`.
 
 `make tests` chains
@@ -31,9 +31,9 @@ does not terminate on its own; the list above is the usable sequence.
 
 ## Test programs
 
-### test_default
+### test_variant_weather_station
 
-Exercises the built-in default variant map (weather station, variant 0). Covers
+Exercises the built-in weather_station variant map (variant 0). Covers
 all 12 fields of that variant with individual round-trip tests, presence byte
 grouping (pres0-only vs pres0+pres1), full-station encoding, boundary values
 (min/max for every field), quantisation accuracy sweeps (temperature, wind,
@@ -54,7 +54,7 @@ config, diagnostic, userdata), multiple TLVs in a single packet, JSON
 round-trips for both variants including TLV preservation, dump/print output, and
 image RLE and heatshrink compress/decompress round-trips.
 
-### test_custom
+### test_variant_custom
 
 Defines three custom variants to verify the custom variant map mechanism:
 `soil_sensor` (1 presence byte, standalone temperature and humidity),
@@ -151,14 +151,14 @@ Every suite above except `test_ordered` is built and run twice, once deferred
 and once with `-DIOTDATA_OPERATE_ORDERED`, which is why there are eleven
 binaries for six sources:
 
-| Suite           | deferred | ordered |
-| --------------- | -------- | ------- |
-| `test_default`  | 30       | 30      |
-| `test_custom`   | 14       | 14      |
-| `test_complete` | 46       | 46      |
-| `test_failures` | 81       | 81      |
-| `test_fields`   | 36       | 36      |
-| `test_ordered`  | —        | 24      |
+| Suite                  | deferred | ordered |
+| ---------------------- | -------- | ------- |
+| `test_variant_weather_station` | 30       | 30      |
+| `test_variant_custom`          | 14       | 14      |
+| `test_complete`        | 46       | 46      |
+| `test_failures`        | 81       | 81      |
+| `test_fields`          | 36       | 36      |
+| `test_ordered`         | —        | 24      |
 
 438 checks in total. `make test-suites-deferred` and `make test-suites-ordered`
 run one column each.

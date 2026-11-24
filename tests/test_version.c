@@ -8,7 +8,7 @@
  * compile-time configuration.  A single source file compiled with
  * different defines to verify all build variants compile, link, and run.
  *
- * Uses a custom all-fields variant map (not VARIANT_MAPS_DEFAULT) so
+ * Uses a custom all-fields variant map (not VARIANT_MAPS_WEATHER_STATION) so
  * that every field type — including IMAGE when available — is exercised
  * under every compile-time configuration.
  *

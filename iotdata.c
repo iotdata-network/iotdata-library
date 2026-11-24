@@ -30,10 +30,44 @@
 #endif
 
 /* =========================================================================
- * External Variant maps
+ * Variant maps
+ *
+ * A build must declare ONE of three things. There is deliberately NO default:
+ * a map that installs itself is a silent decision, and the node then answers
+ * VARIANT with a map nobody chose and nothing in the build records. Saying so
+ * costs one line, and cannot be got wrong quietly.
+ *
+ *   IOTDATA_VARIANT_MAPS <sym> + IOTDATA_VARIANT_MAPS_COUNT <n>
+ *       an external suite -- normally injected as -DIOTDATA_VARIANT="<file>"
+ *       and pulled in by iotdata_variant.h, which must be included BEFORE
+ *       iotdata.c or the suite arrives too late to be seen.
+ *
+ *   IOTDATA_VARIANT_MAPS_WEATHER_STATION
+ *       the single built-in weather_station map below. iotdata.h also enables
+ *       the twelve field types it names.
+ *
+ *   IOTDATA_VARIANT_MAPS_NOT_INSTALLED
+ *       no maps at all: a TLV-only node. iotdata_get_variant() always returns
+ *       NULL, an encoded frame is a header + one empty presence byte + TLVs,
+ *       and a frame arriving WITH data fields is refused -- without a map
+ *       their widths, and so where the TLVs begin, are unknowable.
  * ========================================================================= */
 
+/* Saying nothing is caught at the bottom of this chain. Saying two contradictory things
+   has to be caught here, or the chain just picks one and the loser goes quiet. */
+#if defined(IOTDATA_VARIANT_MAPS) != defined(IOTDATA_VARIANT_MAPS_COUNT)
+#error "iotdata: an external variant suite needs BOTH IOTDATA_VARIANT_MAPS (the array symbol) and IOTDATA_VARIANT_MAPS_COUNT (how many entries it has); only one of the two was defined."
+#endif
+#if defined(IOTDATA_VARIANT_MAPS) && defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION)
+#error "iotdata: IOTDATA_VARIANT_MAPS_WEATHER_STATION and an external IOTDATA_VARIANT_MAPS suite are both defined, and they are alternatives -- the suite would win and the default's field enables would be left switched on behind it. Define one."
+#endif
+#if defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED) && (defined(IOTDATA_VARIANT_MAPS) || defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION))
+#error "iotdata: IOTDATA_VARIANT_MAPS_NOT_INSTALLED says this build holds no variant maps, but a map set is defined as well. Define one."
+#endif
+
 #if defined(IOTDATA_VARIANT_MAPS) && defined(IOTDATA_VARIANT_MAPS_COUNT)
+
+#define IOTDATA_VARIANT_MAPS_INSTALLED
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -50,12 +84,12 @@ const iotdata_variant_def_t *iotdata_get_variant(uint8_t variant) {
     return NULL;
 }
 
-#elif !defined(IOTDATA_ENABLE_SELECTIVE)
+#elif defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION)
 
-#define IOTDATA_VARIANT_MAPS_DEFAULT_INSTALLED
-#define IOTDATA_VARIANT_MAPS_DEFAULT_COUNT 1
+#define IOTDATA_VARIANT_MAPS_INSTALLED
+#define IOTDATA_VARIANT_MAPS_WEATHER_STATION_COUNT 1
 
-static const iotdata_variant_def_t IOTDATA_DEFAULT_VARIANTS[IOTDATA_VARIANT_MAPS_DEFAULT_COUNT] = {
+static const iotdata_variant_def_t IOTDATA_WEATHER_STATION_VARIANTS[IOTDATA_VARIANT_MAPS_WEATHER_STATION_COUNT] = {
     /* Variant 0: weather station */
     [0] = {
         .name = "weather_station",
@@ -81,10 +115,23 @@ static const iotdata_variant_def_t IOTDATA_DEFAULT_VARIANTS[IOTDATA_VARIANT_MAPS
 };
 
 const iotdata_variant_def_t *iotdata_get_variant(uint8_t variant) {
-    if (variant < IOTDATA_VARIANT_MAPS_DEFAULT_COUNT)
-        return &IOTDATA_DEFAULT_VARIANTS[variant];
+    if (variant < IOTDATA_VARIANT_MAPS_WEATHER_STATION_COUNT)
+        return &IOTDATA_WEATHER_STATION_VARIANTS[variant];
     return NULL;
 }
+
+#elif defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
+
+/* A TLV-only node: it carries no variant maps, by declaration. */
+
+const iotdata_variant_def_t *iotdata_get_variant(uint8_t variant) {
+    (void)variant;
+    return NULL;
+}
+
+#else
+
+#error "iotdata: no variant maps declared. Define ONE of: IOTDATA_VARIANT_MAPS + IOTDATA_VARIANT_MAPS_COUNT (an external suite, normally -DIOTDATA_VARIANT=\"<file>\" with iotdata_variant.h included BEFORE iotdata.c); IOTDATA_VARIANT_MAPS_WEATHER_STATION (the built-in single weather_station map); or IOTDATA_VARIANT_MAPS_NOT_INSTALLED (a TLV-only node, no maps). There is no default on purpose -- an implicit map is a silent decision."
 
 #endif /* IOTDATA_VARIANT_MAPS */
 
@@ -642,14 +689,16 @@ iotdata_status_t iotdata_encode_begin(iotdata_encoder_t *enc, uint8_t *buf, size
     enc->bp = 0;
     enc->pres_bit = 0;
     enc->pres_reserved = 0;
-    if (vdef) {
-        const int n = _iotdata_field_count(vdef->num_pres_bytes);
+    {
+        /* With no map there are no slots, but the frame still needs its header
+           and one presence byte: that is the TLV-only shape. */
+        const int n = vdef ? _iotdata_field_count(vdef->num_pres_bytes) : 0;
         enc->slot_count = (int8_t)((n < IOTDATA_MAX_DATA_FIELDS) ? n : IOTDATA_MAX_DATA_FIELDS);
         const size_t bb = buf_size * 8;
         if (!bits_write(buf, bb, &enc->bp, variant, IOTDATA_VARIANT_BITS) || !bits_write(buf, bb, &enc->bp, station, IOTDATA_STATION_BITS) || !bits_write(buf, bb, &enc->bp, sequence, IOTDATA_SEQUENCE_BITS))
             return IOTDATA_ERR_BUF_TOO_SMALL;
         enc->pres_bit = enc->bp;
-        enc->pres_reserved = (int8_t)((vdef->num_pres_bytes < 1) ? 1 : vdef->num_pres_bytes);
+        enc->pres_reserved = (int8_t)((!vdef || vdef->num_pres_bytes < 1) ? 1 : vdef->num_pres_bytes);
         if (enc->pres_bit + (size_t)enc->pres_reserved * 8 > bb)
             return IOTDATA_ERR_BUF_TOO_SMALL;
         enc->bp += (size_t)enc->pres_reserved * 8;
@@ -673,8 +722,10 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
     CHECK_CTX_ACTIVE(enc);
 
     const iotdata_variant_def_t *vdef = iotdata_get_variant(enc->variant);
+#if !defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
     if (!vdef)
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
+#endif
     size_t bb = enc->buf_size * 8;
 
 #if defined(IOTDATA_OPERATE_ORDERED)
@@ -690,7 +741,7 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
     /* Presence */
     uint8_t pres[IOTDATA_PRES_MAXIMUM] = { 0 };
     int max_pres_needed = 1; /* always have pres0 */
-    for (int si = 0; si < enc->slot_count; si++)
+    for (int si = 0; vdef && si < enc->slot_count; si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type) && IOTDATA_SLOT_PRESENT(enc->slots, si)) {
             const int pb = _iotdata_field_pres_byte(si);
             pres[pb] |= (1U << _iotdata_field_pres_bit(si));
@@ -724,7 +775,7 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
     /* Presence */
     uint8_t pres[IOTDATA_PRES_MAXIMUM] = { 0 };
     int max_pres_needed = 1; /* always have pres0 */
-    for (int si = 0; si < _iotdata_field_count(vdef->num_pres_bytes); si++)
+    for (int si = 0; vdef && si < _iotdata_field_count(vdef->num_pres_bytes); si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type) && IOTDATA_SLOT_PRESENT(enc->slots, si)) {
             const int pb = _iotdata_field_pres_byte(si);
             pres[pb] |= (1U << _iotdata_field_pres_bit(si));
@@ -737,7 +788,7 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
             return IOTDATA_ERR_BUF_TOO_SMALL;
 
     /* Fields + TLV */
-    for (int si = 0; si < _iotdata_field_count(vdef->num_pres_bytes); si++)
+    for (int si = 0; vdef && si < _iotdata_field_count(vdef->num_pres_bytes); si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type)) {
             const int pb = _iotdata_field_pres_byte(si);
             if (pb < max_pres_needed && pres[pb] & (1U << _iotdata_field_pres_bit(si)))
@@ -946,9 +997,21 @@ iotdata_status_t iotdata_decode(const uint8_t *buf, size_t len, iotdata_decoder_
     dec->fields = IOTDATA_FIELD_EMPTY;
     dec->slots = IOTDATA_SLOT_EMPTY;
     const iotdata_variant_def_t *vdef = iotdata_get_variant(dec->variant);
+#if defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
+    /* No map, so no field widths, so no way to know where the TLVs begin: a
+       frame carrying data fields must be refused rather than misread. Bit 6 of
+       pres0 marks TLVs and bit 7 the extension, so the data-field bits are the
+       low 6 of pres0 and the low 7 of every presence byte after it. */
+    if ((pres[0] & (uint8_t)((1U << IOTDATA_PRES0_DATA_FIELDS) - 1U)))
+        return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
+    for (int i = 1; i < num_pres; i++)
+        if ((pres[i] & (uint8_t)((1U << IOTDATA_PRESN_DATA_FIELDS) - 1U)))
+            return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
+#else
     if (!vdef)
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
-    const int slot_count = (_iotdata_field_count(num_pres) < IOTDATA_MAX_DATA_FIELDS) ? _iotdata_field_count(num_pres) : IOTDATA_MAX_DATA_FIELDS;
+#endif
+    const int slot_count = !vdef ? 0 : ((_iotdata_field_count(num_pres) < IOTDATA_MAX_DATA_FIELDS) ? _iotdata_field_count(num_pres) : IOTDATA_MAX_DATA_FIELDS);
     for (int si = 0; si < slot_count; si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type) && _iotdata_field_pres_byte(si) < num_pres && pres[_iotdata_field_pres_byte(si)] & (1U << _iotdata_field_pres_bit(si))) {
             IOTDATA_SLOT_SET(dec->slots, si);
@@ -1071,10 +1134,12 @@ iotdata_status_t iotdata_decode_to_json(const uint8_t *buf, size_t len, char **j
 
     /* Fields + TLV */
     const iotdata_variant_def_t *vdef = iotdata_get_variant(dec->variant);
+#if !defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
     if (!vdef) {
         cJSON_Delete(root);
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
     }
+#endif
 #if defined(IOTDATA_OPERATE_ORDERED)
     size_t rp = dec->data_bit;
     for (int si = 0; si < dec->slot_count; si++)
@@ -1134,11 +1199,13 @@ iotdata_status_t iotdata_encode_from_json(const char *json, uint8_t *buf, size_t
 
     /* Fields + TLV */
     const iotdata_variant_def_t *vdef = iotdata_get_variant(enc->variant);
+#if !defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
     if (!vdef) {
         cJSON_Delete(root);
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
     }
-    for (int si = 0; si < _iotdata_field_count(vdef->num_pres_bytes); si++)
+#endif
+    for (int si = 0; vdef && si < _iotdata_field_count(vdef->num_pres_bytes); si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type))
             if ((rc = _iotdata_encode_from_json_get_field(root, enc, vdef->fields[si].type, vdef->fields[si].label, scratch)) != IOTDATA_OK) {
                 cJSON_Delete(root);
@@ -1256,9 +1323,11 @@ static iotdata_status_t _iotdata_dump_build(iotdata_dump_t *dump, const uint8_t 
 
     /* Fields + TLV */
     const iotdata_variant_def_t *vdef = iotdata_get_variant(variant);
+#if !defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
     if (!vdef)
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
-    for (int si = 0; si < _iotdata_field_count(num_pres) && si < IOTDATA_MAX_DATA_FIELDS; si++)
+#endif
+    for (int si = 0; vdef && si < _iotdata_field_count(num_pres) && si < IOTDATA_MAX_DATA_FIELDS; si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type))
             if (_iotdata_field_pres_byte(si) < num_pres && pres[_iotdata_field_pres_byte(si)] & (1U << _iotdata_field_pres_bit(si)))
                 n = _iotdata_dump_build_field(buf, bb, &bp, dump, n, vdef->fields[si].type, vdef->fields[si].label);
@@ -1339,10 +1408,12 @@ static void _iotdata_print_field(const iotdata_decoder_t *dec, iotdata_buf_t *bp
 
 static iotdata_status_t _iotdata_print_decoded(const iotdata_decoder_t *dec, iotdata_buf_t *bp) {
     const iotdata_variant_def_t *vdef = iotdata_get_variant(dec->variant);
+#if !defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
     if (!vdef)
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
+#endif
 
-    bprintf(bp, "Station %" PRIu16 " seq=%" PRIu16 " var=%" PRIu8 " (%s) [%" PRIu32 " bits, %" PRIu32 " bytes]\n", dec->station, dec->sequence, dec->variant, vdef->name, (uint32_t)dec->packed_bits, (uint32_t)dec->packed_bytes);
+    bprintf(bp, "Station %" PRIu16 " seq=%" PRIu16 " var=%" PRIu8 " (%s) [%" PRIu32 " bits, %" PRIu32 " bytes]\n", dec->station, dec->sequence, dec->variant, vdef ? vdef->name : "no maps", (uint32_t)dec->packed_bits, (uint32_t)dec->packed_bytes);
 
 #if defined(IOTDATA_OPERATE_ORDERED)
     size_t rp = dec->data_bit;

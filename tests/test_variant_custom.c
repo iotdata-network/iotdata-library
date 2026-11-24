@@ -2,7 +2,7 @@
  * IoT Sensor Telemetry Protocol
  * Copyright(C) 2026 Matthew Gream (https://libiotdata.org)
  *
- * test_custom.c - test suite for custom variant map
+ * test_variant_custom.c - test suite for custom variant map
  *
  * Defines two custom variants and verifies:
  *   - Custom field ordering works
