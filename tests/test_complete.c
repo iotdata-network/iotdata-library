@@ -927,12 +927,12 @@ static void test_node_definitions(void) {
     ASSERT_TRUE(iotdata_node_subject_is_type(0x2A), "a PROPRIETARY type is still a subject");
 
     /* the tables are STATUS keys now, and each declares its entry width as an ordinary keydef */
-    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_STATUS_STATIONS_ENTRY), IOTDATA_NODE_STATUS_STATIONS_ENTRY_SIZE, "stations entry width");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY), IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY_SIZE, "stations entry width");
     ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_STATUS_FILTERS_ENTRY), IOTDATA_NODE_STATUS_FILTERS_ENTRY_SIZE, "filters entry width");
     ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY), IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY_SIZE, "peers entry width");
 
     /* the entry accessors must round-trip, since a builder and a reader share only this */
-    uint8_t row[IOTDATA_NODE_STATUS_STATIONS_ENTRY_SIZE] = { 0 };
+    uint8_t row[IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY_SIZE] = { 0 };
     iotdata_node_entry_put_u16(row, 0, 0x05BF);
     iotdata_node_entry_put_u32(row, 7, 0xDEADBEEFu);
     ASSERT_EQ(iotdata_node_entry_get_u16(row, 0), 0x05BF, "u16 round-trips");
@@ -992,7 +992,7 @@ static void test_node_receive_window(void) {
 
     /* a stated duration round-trips as SECONDS */
     uint8_t kv[8];
-    const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 0u);
+    const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 0u /* kinds: any */, 0u);
     ASSERT_TRUE(n > 0, "a window builds");
     iotdata_node_receive_t r;
     iotdata_node_receive_parse(kv, n, &r);
@@ -1000,7 +1000,7 @@ static void test_node_receive_window(void) {
     ASSERT_EQ(iotdata_node_receive_window_s(&r), 30u, "which is the window");
 
     /* unstated is the system default, not "no window": a holder has to size against something */
-    ASSERT_EQ(iotdata_node_receive_build(kv, sizeof(kv), 0u, 0u, 0u), 0u, "an unstated set builds an EMPTY payload");
+    ASSERT_EQ(iotdata_node_receive_build(kv, sizeof(kv), 0u, 0u, 0u /* kinds: any */, 0u), 0u, "an unstated set builds an EMPTY payload");
     iotdata_node_receive_parse(kv, 0, &r);
     ASSERT_TRUE(!r.has_duration, "nothing was stated");
     ASSERT_EQ(iotdata_node_receive_window_s(&r), IOTDATA_NODE_RECEIVE_WINDOW_S_DEFAULT, "so the default stands in");
@@ -1029,9 +1029,65 @@ static void test_node_receive_window(void) {
     /* and the advertised form agrees with the remaining form, since one calls the other */
     iotdata_node_receive_parse(kv, 0, &r);
     ASSERT_TRUE(iotdata_node_receive_fits(&r, 256, 2400), "the 5s default holds a maximum-size frame");
-    const size_t n2 = iotdata_node_receive_build(kv, sizeof(kv), 1u, 0u, 0u);
+    const size_t n2 = iotdata_node_receive_build(kv, sizeof(kv), 1u, 0u, 0u /* kinds: any */, 0u);
     iotdata_node_receive_parse(kv, n2, &r);
     ASSERT_TRUE(!iotdata_node_receive_fits(&r, 256, 2400), "a 1s advertised window does not");
+    PASS();
+}
+
+/* KINDS: what the window is FOR, which is the question a TLV-type mask cannot answer (U2).
+ *
+ * A firmware image and a thumbnail are both CONTENT, so narrowing a window by TLV type cannot say
+ * "firmware six-hourly, thumbnails every window" -- and that sentence is the whole system-management
+ * value of narrowing one at all. So the mask is over CONTENT's KIND vocabulary, and the two
+ * properties worth pinning are the ones a sender depends on: an absent or empty mask accepts
+ * ANYTHING, and a stated one costs two bytes rather than a protocol version.
+ */
+static void test_node_receive_kinds(void) {
+    TEST("Node RECEIVE kinds: what the window is for, and silence meaning anything");
+
+    uint8_t kv[16];
+    iotdata_node_receive_t r;
+
+    /* FIRMWARE ONLY, which is the ratchet: this window is for the expensive thing and nothing else */
+    const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 300u, 0u, IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_FIRMWARE), 0u);
+    ASSERT_TRUE(n > 0, "a window with a kind mask builds");
+    iotdata_node_receive_parse(kv, n, &r);
+    ASSERT_TRUE(r.has_kinds && r.kinds == IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_FIRMWARE), "and the mask round-trips");
+    ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE), "firmware is accepted");
+    ASSERT_TRUE(!iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_THUMBNAIL), "and a thumbnail is not, in THIS window");
+    ASSERT_EQ(iotdata_node_receive_window_s(&r), 300u, "the window beside it is untouched");
+
+    /* TWO KINDS AT ONCE, because it is a mask and not a selector */
+    const size_t n2 = iotdata_node_receive_build(kv, sizeof(kv), 0u, 0u, (uint16_t)(IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_THUMBNAIL) | IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_SNAPSHOT)), 0u);
+    iotdata_node_receive_parse(kv, n2, &r);
+    ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_THUMBNAIL) && iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_SNAPSHOT), "both of the two it named");
+    ASSERT_TRUE(!iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE), "and not the one it did not");
+
+    /* SILENCE IS ANYTHING, which is what every node says until a manager narrows it -- and it is
+       why this landed with no behaviour change anywhere: a holder that has heard nothing behaves
+       exactly as it did before the mask existed. */
+    ASSERT_EQ(iotdata_node_receive_build(kv, sizeof(kv), 0u, 0u, IOTDATA_CONTENT_KINDS_ANY, 0u), 0u, "an ANY mask states nothing and costs no bytes");
+    iotdata_node_receive_parse(kv, 0, &r);
+    ASSERT_TRUE(!r.has_kinds, "nothing was stated");
+    ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE) && iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_THUMBNAIL), "so every kind is accepted");
+
+    /* AND A STATED ZERO IS STILL ANYTHING, not "nothing". That is the opposite of the TYPES mask
+       beside it, where a stated zero means "I accept no TLV type at all" -- and the difference is
+       deliberate: a type mask is a GATE on what may arrive, where a kind mask is a HINT about what
+       is worth sending, so the empty hint is no hint rather than a refusal of everything. */
+    uint8_t raw[4];
+    iotdata_kvr_t b;
+    iotdata_kvr_init(&b, raw, sizeof(raw));
+    iotdata_kvr_add_u16(&b, IOTDATA_NODE_RECEIVE_KINDS, 0u);
+    iotdata_node_receive_parse(raw, b.len, &r);
+    ASSERT_TRUE(r.has_kinds && r.kinds == 0u, "a zero mask is on the wire");
+    ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE), "and still accepts everything");
+
+    /* THE VOCABULARY FITS THE FIELD EXACTLY: four bits of kind, sixteen kinds, a u16 of mask. */
+    ASSERT_EQ(IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_MAX), 0x8000u, "the last kind is the top bit");
+    ASSERT_EQ(IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_MAX + 1), 0x0001u, "and the one past it wraps rather than overflowing the field");
+
     PASS();
 }
 
@@ -1048,7 +1104,7 @@ static void test_node_receive_delay(void) {
     uint8_t kv[16];
     iotdata_node_receive_t r;
 
-    const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 3600u);
+    const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 0u /* kinds: any */, 3600u);
     ASSERT_TRUE(n > 0, "a delayed window builds");
     iotdata_node_receive_parse(kv, n, &r);
     ASSERT_TRUE(r.has_delay && r.delay_s == 3600u, "an hour's delay round-trips as seconds");
@@ -1057,14 +1113,14 @@ static void test_node_receive_delay(void) {
 
     /* zero is the ordinary case, and it has nothing to say */
     uint8_t kv0[16];
-    const size_t n0 = iotdata_node_receive_build(kv0, sizeof(kv0), 30u, 0u, 0u);
+    const size_t n0 = iotdata_node_receive_build(kv0, sizeof(kv0), 30u, 0u, 0u /* kinds: any */, 0u);
     ASSERT_TRUE(n0 < n && memcmp(kv0, kv, n0) == 0, "a zero delay adds NOTHING to the payload");
     iotdata_node_receive_parse(kv0, n0, &r);
     ASSERT_TRUE(!r.has_delay, "so nothing was stated");
     ASSERT_EQ(iotdata_node_receive_delay_s(&r), 0u, "and an unstated delay reads as now");
 
     /* the cap on the way out: a node cannot state what it cannot mean */
-    const size_t nc = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, IOTDATA_NODE_RECEIVE_DELAY_S_MAX + 1000u);
+    const size_t nc = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 0u /* kinds: any */, IOTDATA_NODE_RECEIVE_DELAY_S_MAX + 1000u);
     iotdata_node_receive_parse(kv, nc, &r);
     ASSERT_EQ(iotdata_node_receive_delay_s(&r), IOTDATA_NODE_RECEIVE_DELAY_S_MAX, "an over-cap delay is capped where it is built");
 
@@ -1155,7 +1211,9 @@ static void test_node_receive_tlv(void) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, kvbuf, sizeof(kvbuf));
     iotdata_kvr_add_u16(&kv, IOTDATA_NODE_RECEIVE_DURATION_S, 500);
-    iotdata_kvr_add_u32(&kv, IOTDATA_NODE_RECEIVE_TYPES, (1u << IOTDATA_NODE_TLV_CONTROL) | (1u << IOTDATA_NODE_TLV_CONFIG));
+    /* u16, not u32: the field was documented over a 64-type space it could only address half of,
+       and is now the SYSTEM set, which 16 bits cover with room to spare. */
+    iotdata_kvr_add_u16(&kv, IOTDATA_NODE_RECEIVE_TYPES, (uint16_t)((1u << IOTDATA_NODE_TLV_CONTROL) | (1u << IOTDATA_NODE_TLV_CONFIG)));
     ASSERT_TRUE(!kv.overflow, "built");
     ASSERT_OK(iotdata_encode_tlv(&enc, IOTDATA_NODE_TLV_RECEIVE, kvbuf, (uint8_t)kv.len), "encode");
     finish();
@@ -1164,19 +1222,19 @@ static void test_node_receive_tlv(void) {
     ASSERT_EQ(dec.tlv[0].type, IOTDATA_NODE_TLV_RECEIVE, "type");
     cur = 0;
     int seen = 0;
-    uint32_t types = 0;
+    uint16_t types = 0;
     while (iotdata_kvr_next(dec.tlv[0].raw, dec.tlv[0].length, &cur, &k, &v, &n)) {
         ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_RECEIVE, k) != NULL, "key named");
         ASSERT_EQ(n, iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_RECEIVE, k), "width matches definition");
         if (k == IOTDATA_NODE_RECEIVE_DURATION_S)
             ASSERT_EQ(iotdata_kvr_u16(v, n, 0), 500, "duration");
         if (k == IOTDATA_NODE_RECEIVE_TYPES)
-            types = iotdata_kvr_u32(v, n, 0);
+            types = iotdata_kvr_u16(v, n, 0);
         seen++;
     }
     ASSERT_EQ(seen, 2, "both keys walked");
-    ASSERT_TRUE((types & (1u << IOTDATA_NODE_TLV_CONFIG)) != 0, "config accepted");
-    ASSERT_TRUE((types & (1u << IOTDATA_NODE_TLV_CONTENT)) == 0, "content declined");
+    ASSERT_TRUE((types & (uint16_t)(1u << IOTDATA_NODE_TLV_CONFIG)) != 0, "config accepted");
+    ASSERT_TRUE((types & (uint16_t)(1u << IOTDATA_NODE_TLV_CONTENT)) == 0, "content declined");
     PASS();
 }
 
@@ -1241,6 +1299,180 @@ static void test_node_content_manifest(void) {
     const iotdata_content_manifest_t sig = { .id = 0x001004u, .size = 2048u, .sig_id = IOTDATA_CONTENT_SIG_NONE };
     ASSERT_TRUE(iotdata_content_manifest_pack(buf, sizeof(buf), &sig) > 0 && iotdata_content_manifest_parse(buf, IOTDATA_CONTENT_MANIFEST_SIZE, &got), "a signature stream's manifest packs");
     ASSERT_EQ_U(got.sig_id, IOTDATA_CONTENT_SIG_NONE, "and says so by naming no stream");
+
+    PASS();
+}
+
+/* The INVENTORY sub-kind (NOTES_CONTENT §15): what a node HAS, as CONTENT's own answer rather than
+   a per-object row inside STATUS. The two things worth pinning on the wire are that the HEADER
+   carries the question -- tag = scope, id = selection -- and that the entry is a fixed thirteen
+   bytes, so the count is derived and cannot disagree with the payload. */
+static void test_node_content_inventory(void) {
+    TEST("Node CONTENT INVENTORY, packed positional");
+
+    uint8_t buf[128];
+    ASSERT_EQ_U(iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL),
+                IOTDATA_CONTENT_HEADER_SIZE, "the shared header, four bytes like every sub-kind");
+
+    const iotdata_content_inventory_item_t put = {
+        .id = 0x001003u,
+        .state = IOTDATA_CONTENT_STATE_FETCHING,
+        .flags = IOTDATA_CONTENT_INVENTORY_FLAG_DESCRIBED | IOTDATA_CONTENT_INVENTORY_FLAG_PERSISTENT,
+        .size = 448u,
+        .held = 96u,
+        .since_s = 7u,
+    };
+    ASSERT_EQ_U(iotdata_content_inventory_item_pack(&buf[IOTDATA_CONTENT_HEADER_SIZE], sizeof(buf) - IOTDATA_CONTENT_HEADER_SIZE, &put), IOTDATA_CONTENT_INVENTORY_ITEM_SIZE,
+                "thirteen bytes, and no name or hash among them");
+    const size_t vlen = (size_t)IOTDATA_CONTENT_HEADER_SIZE + (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE;
+
+    uint8_t kind = 0xFF, tag = 0xFF;
+    uint32_t id = 0xFFFFFFu;
+    ASSERT_TRUE(iotdata_content_header_parse(buf, vlen, &kind, &tag, &id), "the header reads back");
+    ASSERT_EQ_U(kind, IOTDATA_CONTENT_INVENTORY, "sub-kind 0x3");
+    ASSERT_EQ_U(tag, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, "the TAG is the SCOPE: which question this answers");
+    ASSERT_EQ_U(id, IOTDATA_CONTENT_INVENTORY_ALL, "the ID is the SELECTION, and 0 means all of them -- free because 0x000xxx is unassignable");
+
+    ASSERT_EQ_U(iotdata_content_inventory_item_count(vlen), 1u, "one entry, derived from the length");
+    iotdata_content_inventory_item_t got;
+    ASSERT_TRUE(iotdata_content_inventory_item_parse(buf, vlen, 0, &got), "entry 0 reads back");
+    ASSERT_EQ_U(got.id, put.id, "id");
+    ASSERT_EQ_U(got.state, put.state, "state");
+    ASSERT_EQ_U(got.flags, put.flags, "flags");
+    ASSERT_EQ_U(got.size, put.size, "size, in BYTES -- the width and unit MANIFEST's own size uses");
+    ASSERT_EQ_U(got.held, put.held, "held, likewise, so a short final chunk costs no precision");
+    ASSERT_EQ_U(got.since_s, put.since_s, "and when it last moved");
+    ASSERT_TRUE(!iotdata_content_inventory_item_parse(buf, vlen, 1, &got), "and there is no second entry to read");
+
+    /* SELECTION BY ID travels in the header, so a reply about one object looks like every other
+       sub-kind: the id in the header IS that object's. */
+    ASSERT_TRUE(iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, 0x001003u) != 0, "a selected answer packs");
+    ASSERT_TRUE(iotdata_content_header_parse(buf, sizeof(buf), &kind, &tag, &id) && tag == IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS && id == 0x001003u,
+                "and names both the scope and the one object");
+
+    /* REFUSED, NOT CLIPPED, as a manifest is: a truncated entry is not a smaller entry. */
+    ASSERT_EQ_U(iotdata_content_inventory_item_pack(buf, IOTDATA_CONTENT_INVENTORY_ITEM_SIZE - 1u, &put), 0u, "a value one byte short refuses");
+    const iotdata_content_inventory_item_t wide = { .id = 0x1000000u };
+    ASSERT_EQ_U(iotdata_content_inventory_item_pack(buf, sizeof(buf), &wide), 0u, "and an id past u24 refuses");
+    ASSERT_EQ_U(iotdata_content_inventory_item_count(IOTDATA_CONTENT_HEADER_SIZE), 0u, "a header with no entries is an answer with no entries");
+
+    /* CAPACITY is what a builder asks before it starts: the largest TLV value holds eighteen. */
+    ASSERT_EQ_U(iotdata_content_inventory_item_capacity(IOTDATA_TLV_VALUE_MAX), (IOTDATA_TLV_VALUE_MAX - IOTDATA_CONTENT_HEADER_SIZE) / IOTDATA_CONTENT_INVENTORY_ITEM_SIZE,
+                "capacity is derived, not stated twice");
+
+    PASS();
+}
+
+/* THE MANIFESTS SCOPE'S ENTRY IS A WHOLE MANIFEST VALUE, NESTED (§15), which is the one claim this
+   needs to establish: there is no second encoding of a manifest, so the two cannot disagree. */
+static void test_node_content_inventory_manifests(void) {
+    TEST("Node CONTENT INVENTORY, the manifests scope: nested manifest values");
+
+    uint8_t buf[256];
+    size_t at = iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, IOTDATA_CONTENT_INVENTORY_ALL);
+    ASSERT_EQ_U(at, IOTDATA_CONTENT_HEADER_SIZE, "the same shared header");
+
+    /* PACKED BY THE MANIFEST'S OWN PACKER, not by anything this scope owns. */
+    const iotdata_content_manifest_t one = { .id = 0x001003u, .generation = 5u, .size = 448u, .hash = 0xABCDEF0123456789u, .sig_id = 0x001009u, .expiry_m = 60u, .encoding = 0x10u, .name = "image-0.9.11" };
+    const iotdata_content_manifest_t two = { .id = 0x601001u, .generation = 0u, .size = 64u, .hash = 1u, .sig_id = IOTDATA_CONTENT_SIG_NONE, .expiry_m = IOTDATA_CONTENT_EXPIRY_INDEFINITE, .name = "" };
+    size_t n = iotdata_content_manifest_pack(&buf[at], sizeof(buf) - at, &one);
+    ASSERT_EQ_U(n, (size_t)IOTDATA_CONTENT_MANIFEST_SIZE + strlen(one.name), "entry 0 is a manifest value, header and all");
+    at += n;
+    n = iotdata_content_manifest_pack(&buf[at], sizeof(buf) - at, &two);
+    ASSERT_EQ_U(n, (size_t)IOTDATA_CONTENT_MANIFEST_SIZE, "entry 1 is one with no name, which is the minimum 22");
+    at += n;
+
+    /* SELF-DELIMITING, so the walk needs no entry count and no per-entry length: 21 fixed bytes
+       then a NUL-terminated name, which is what the name was made NUL-terminated for. */
+    ASSERT_EQ_U(iotdata_content_inventory_manifest_count(buf, at), 2u, "two entries, counted by walking because nothing else could count them");
+
+    size_t cursor = 0;
+    iotdata_content_manifest_t got;
+    ASSERT_TRUE(iotdata_content_inventory_manifest_next(buf, at, &cursor, &got), "entry 0 reads back");
+    ASSERT_EQ_U(got.id, one.id, "id");
+    ASSERT_EQ_U(got.generation, one.generation, "the nested header's TAG is still the generation, not the scope -- the scope is the OUTER tag");
+    ASSERT_EQ_U(got.size, one.size, "size");
+    ASSERT_EQ_U(got.hash, one.hash, "the gross hash, which no item record carries");
+    ASSERT_EQ_U(got.sig_id, one.sig_id, "the signature stream, likewise");
+    ASSERT_EQ_U(got.expiry_m, one.expiry_m, "and the expiry, which the items scope deliberately has not got");
+    ASSERT_TRUE(strcmp(got.name, one.name) == 0, "THE NAME, which is the whole reason this scope exists");
+    ASSERT_TRUE(got.name >= (const char *)buf && got.name < (const char *)buf + sizeof(buf), "and it POINTS INTO the value: nothing is copied");
+
+    ASSERT_TRUE(iotdata_content_inventory_manifest_next(buf, at, &cursor, &got), "entry 1 reads back");
+    ASSERT_EQ_U(got.id, two.id, "the second id");
+    ASSERT_TRUE(strcmp(got.name, "") == 0, "a lone NUL is no name and reads as empty, not as the end of the walk");
+    ASSERT_EQ_U(cursor, at, "and the cursor has reached the end of the value exactly");
+    ASSERT_TRUE(!iotdata_content_inventory_manifest_next(buf, at, &cursor, &got), "so there is no third");
+
+    /* A TRUNCATED TAIL ENDS THE WALK rather than being read as an entry: there is no per-entry
+       length to resynchronise on, so a reader that cannot find this entry's end does not know
+       where the next one starts, and guessing would invent manifests. */
+    cursor = 0;
+    ASSERT_TRUE(iotdata_content_inventory_manifest_next(buf, at - 1u, &cursor, &got), "a value one byte short still yields the first");
+    ASSERT_TRUE(!iotdata_content_inventory_manifest_next(buf, at - 1u, &cursor, &got), "and stops at the one whose terminator fell outside");
+
+    /* AND A HEADER ALONE IS AN ANSWER: "I offer nothing" is a fact, which is exactly what made
+       refusing an unknown scope a different thing from answering an empty one. */
+    ASSERT_EQ_U(iotdata_content_inventory_manifest_count(buf, IOTDATA_CONTENT_HEADER_SIZE), 0u, "a header with no entries carries no manifests");
+
+    PASS();
+}
+
+/* THE REQUEST'S SELECTION, which is the OTHER byte string in this sub-kind and is read nowhere
+   else: `[scope][id:u24]*`. Its whole job is to decide what the answer's header then says, so the
+   two are tested together -- a header that disagreed with the filter would answer one question and
+   label it another. */
+static void test_node_content_inventory_selection(void) {
+    TEST("Node CONTENT INVENTORY, the selection: all, one, or a set");
+
+    /* NOTHING SELECTED IS EVERYTHING, which is why ITEMS is scope 0: the question with no
+       qualifier lands on the superset. */
+    ASSERT_EQ_U(iotdata_content_inventory_select_scope(NULL, 0u), IOTDATA_NODE_CONTENT_SCOPE_ITEMS, "no selection at all is the unqualified question");
+    ASSERT_EQ_U(iotdata_content_inventory_select_count(NULL, 0u), 0u, "and names no object");
+    ASSERT_EQ_U(iotdata_content_inventory_select_header(NULL, 0u), IOTDATA_CONTENT_INVENTORY_ALL, "so the answer's header says ALL");
+
+    const uint8_t scope_only[] = { IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS };
+    ASSERT_EQ_U(iotdata_content_inventory_select_scope(scope_only, sizeof(scope_only)), IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, "a lone scope byte asks the other question");
+    ASSERT_EQ_U(iotdata_content_inventory_select_header(scope_only, sizeof(scope_only)), IOTDATA_CONTENT_INVENTORY_ALL, "of everything in it");
+
+    /* ONE ID: the header NAMES it, because three bytes can and naming it is strictly better than
+       saying "a set". A set of one is this case. */
+    const uint8_t one[] = { IOTDATA_NODE_CONTENT_SCOPE_ITEMS, 0x1Au, 0x2Bu, 0x3Cu };
+    ASSERT_EQ_U(iotdata_content_inventory_select_count(one, sizeof(one)), 1u, "one id named");
+    ASSERT_EQ_U(iotdata_content_inventory_select_header(one, sizeof(one)), 0x1A2B3Cu, "and the header names it");
+    ASSERT_TRUE(iotdata_content_inventory_select_has(one, sizeof(one), 0x1A2B3Cu), "it is in the selection");
+    ASSERT_TRUE(!iotdata_content_inventory_select_has(one, sizeof(one), 0x1A2B3Du), "and its neighbour is not");
+
+    /* TWO OR MORE: the header cannot name them and does not try. What it must NOT say is ALL --
+       that would present a narrowed list as a node's whole inventory, and a consumer caching it
+       would be wrong with nothing to notice. */
+    const uint8_t set[] = { IOTDATA_NODE_CONTENT_SCOPE_ITEMS, 0x1Au, 0x2Bu, 0x3Cu, 0x4Du, 0x5Eu, 0x6Fu };
+    ASSERT_EQ_U(iotdata_content_inventory_select_count(set, sizeof(set)), 2u, "two ids named");
+    ASSERT_EQ_U(iotdata_content_inventory_select_header(set, sizeof(set)), IOTDATA_CONTENT_INVENTORY_SET, "and the header says SET, which is neither of the other two readings");
+    ASSERT_TRUE(iotdata_content_inventory_select_has(set, sizeof(set), 0x1A2B3Cu) && iotdata_content_inventory_select_has(set, sizeof(set), 0x4D5E6Fu), "both are in it");
+    ASSERT_TRUE(!iotdata_content_inventory_select_has(set, sizeof(set), 0x2B3C4Du), "and an id straddling the two is not: the ids are positioned, not searched for");
+
+    /* THE SENTINELS ARE THE TWO ENDS OF WHAT §4 LEAVES UNASSIGNABLE: station 0x000 and station
+       0xFFF. SET is the top one because 0x000xxx is already the local scratch namespace. */
+    ASSERT_EQ_U(IOTDATA_CONTENT_INVENTORY_ALL >> 12, 0x000u, "ALL is in station 0x000, which no node may own");
+    ASSERT_EQ_U(IOTDATA_CONTENT_INVENTORY_SET >> 12, (uint32_t)IOTDATA_STATION_BROADCAST, "and SET is in the broadcast station, which no node may own either");
+
+    /* A ZERO NAMES NOTHING. It is "unsaid" in every medium that fills a selection, so a selection
+       of zeros is the unqualified question rather than a question about nothing. */
+    const uint8_t zeros[] = { IOTDATA_NODE_CONTENT_SCOPE_ITEMS, 0u, 0u, 0u, 0u, 0u, 0u };
+    ASSERT_EQ_U(iotdata_content_inventory_select_count(zeros, sizeof(zeros)), 0u, "zeros name nothing");
+    ASSERT_EQ_U(iotdata_content_inventory_select_header(zeros, sizeof(zeros)), IOTDATA_CONTENT_INVENTORY_ALL, "so the answer is everything, and says so");
+
+    const uint8_t mixed[] = { IOTDATA_NODE_CONTENT_SCOPE_ITEMS, 0u, 0u, 0u, 0x4Du, 0x5Eu, 0x6Fu };
+    ASSERT_EQ_U(iotdata_content_inventory_select_count(mixed, sizeof(mixed)), 1u, "a zero beside a real id is skipped, not counted");
+    ASSERT_EQ_U(iotdata_content_inventory_select_header(mixed, sizeof(mixed)), 0x4D5E6Fu, "and the one that is left is named");
+
+    /* A TRAILING PARTIAL ID IS NOT AN ID: two bytes cannot be read as three and the value has no
+       length field to resynchronise against. */
+    const uint8_t partial[] = { IOTDATA_NODE_CONTENT_SCOPE_ITEMS, 0x1Au, 0x2Bu, 0x3Cu, 0x4Du, 0x5Eu };
+    ASSERT_EQ_U(iotdata_content_inventory_select_count(partial, sizeof(partial)), 1u, "the whole id counts and the two spare bytes do not");
+    ASSERT_EQ_U(iotdata_content_inventory_select_header(partial, sizeof(partial)), 0x1A2B3Cu, "so it is a set of one");
+    ASSERT_TRUE(!iotdata_content_inventory_select_has(partial, sizeof(partial), 0x4D5E00u), "and the fragment selects nothing, under any reading of its missing byte");
 
     PASS();
 }
@@ -1736,11 +1968,15 @@ int main(void) {
     test_kv_string_round_trip();
     test_node_definitions();
     test_node_receive_window();
+    test_node_receive_kinds();
     test_node_receive_delay();
     test_node_status_tlv();
     test_node_receive_tlv();
     test_node_content_manifest();
     test_node_content_manifest_refusals();
+    test_node_content_inventory();
+    test_node_content_inventory_manifests();
+    test_node_content_inventory_selection();
     test_node_content_encoding();
     test_node_variant_tlv();
     test_node_reserved_header_values();
