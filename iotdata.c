@@ -59,7 +59,8 @@
 #error "iotdata: an external variant suite needs BOTH IOTDATA_VARIANT_MAPS (the array symbol) and IOTDATA_VARIANT_MAPS_COUNT (how many entries it has); only one of the two was defined."
 #endif
 #if defined(IOTDATA_VARIANT_MAPS) && defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION)
-#error "iotdata: IOTDATA_VARIANT_MAPS_WEATHER_STATION and an external IOTDATA_VARIANT_MAPS suite are both defined, and they are alternatives -- the suite would win and the default's field enables would be left switched on behind it. Define one."
+#error \
+    "iotdata: IOTDATA_VARIANT_MAPS_WEATHER_STATION and an external IOTDATA_VARIANT_MAPS suite are both defined, and they are alternatives -- the suite would win and the default's field enables would be left switched on behind it. Define one."
 #endif
 #if defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED) && (defined(IOTDATA_VARIANT_MAPS) || defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION))
 #error "iotdata: IOTDATA_VARIANT_MAPS_NOT_INSTALLED says this build holds no variant maps, but a map set is defined as well. Define one."
@@ -131,7 +132,8 @@ const iotdata_variant_def_t *iotdata_get_variant(uint8_t variant) {
 
 #else
 
-#error "iotdata: no variant maps declared. Define ONE of: IOTDATA_VARIANT_MAPS + IOTDATA_VARIANT_MAPS_COUNT (an external suite, normally -DIOTDATA_VARIANT=\"<file>\" with iotdata_variant.h included BEFORE iotdata.c); IOTDATA_VARIANT_MAPS_WEATHER_STATION (the built-in single weather_station map); or IOTDATA_VARIANT_MAPS_NOT_INSTALLED (a TLV-only node, no maps). There is no default on purpose -- an implicit map is a silent decision."
+#error \
+    "iotdata: no variant maps declared. Define ONE of: IOTDATA_VARIANT_MAPS + IOTDATA_VARIANT_MAPS_COUNT (an external suite, normally -DIOTDATA_VARIANT=\"<file>\" with iotdata_variant.h included BEFORE iotdata.c); IOTDATA_VARIANT_MAPS_WEATHER_STATION (the built-in single weather_station map); or IOTDATA_VARIANT_MAPS_NOT_INSTALLED (a TLV-only node, no maps). There is no default on purpose -- an implicit map is a silent decision."
 
 #endif /* IOTDATA_VARIANT_MAPS */
 
@@ -1413,7 +1415,8 @@ static iotdata_status_t _iotdata_print_decoded(const iotdata_decoder_t *dec, iot
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
 #endif
 
-    bprintf(bp, "Station %" PRIu16 " seq=%" PRIu16 " var=%" PRIu8 " (%s) [%" PRIu32 " bits, %" PRIu32 " bytes]\n", dec->station, dec->sequence, dec->variant, vdef ? vdef->name : "no maps", (uint32_t)dec->packed_bits, (uint32_t)dec->packed_bytes);
+    bprintf(bp, "Station %" PRIu16 " seq=%" PRIu16 " var=%" PRIu8 " (%s) [%" PRIu32 " bits, %" PRIu32 " bytes]\n", dec->station, dec->sequence, dec->variant, vdef ? vdef->name : "no maps", (uint32_t)dec->packed_bits,
+            (uint32_t)dec->packed_bytes);
 
 #if defined(IOTDATA_OPERATE_ORDERED)
     size_t rp = dec->data_bit;

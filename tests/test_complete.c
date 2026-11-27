@@ -995,13 +995,13 @@ static void test_node_receive_window(void) {
     const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 0u /* kinds: any */, 0u);
     ASSERT_TRUE(n > 0, "a window builds");
     iotdata_node_receive_t r;
-    iotdata_node_receive_parse(kv, n, &r);
+    iotdata_node_receive_decode(kv, n, &r);
     ASSERT_TRUE(r.has_duration && r.duration_s == 30u, "and parses back as the same number of seconds");
     ASSERT_EQ(iotdata_node_receive_window_s(&r), 30u, "which is the window");
 
     /* unstated is the system default, not "no window": a holder has to size against something */
     ASSERT_EQ(iotdata_node_receive_build(kv, sizeof(kv), 0u, 0u, 0u /* kinds: any */, 0u), 0u, "an unstated set builds an EMPTY payload");
-    iotdata_node_receive_parse(kv, 0, &r);
+    iotdata_node_receive_decode(kv, 0, &r);
     ASSERT_TRUE(!r.has_duration, "nothing was stated");
     ASSERT_EQ(iotdata_node_receive_window_s(&r), IOTDATA_NODE_RECEIVE_WINDOW_S_DEFAULT, "so the default stands in");
 
@@ -1027,10 +1027,10 @@ static void test_node_receive_window(void) {
     ASSERT_TRUE(iotdata_node_receive_fits_s(256, 0, 0), "at any window at all");
 
     /* and the advertised form agrees with the remaining form, since one calls the other */
-    iotdata_node_receive_parse(kv, 0, &r);
+    iotdata_node_receive_decode(kv, 0, &r);
     ASSERT_TRUE(iotdata_node_receive_fits(&r, 256, 2400), "the 5s default holds a maximum-size frame");
     const size_t n2 = iotdata_node_receive_build(kv, sizeof(kv), 1u, 0u, 0u /* kinds: any */, 0u);
-    iotdata_node_receive_parse(kv, n2, &r);
+    iotdata_node_receive_decode(kv, n2, &r);
     ASSERT_TRUE(!iotdata_node_receive_fits(&r, 256, 2400), "a 1s advertised window does not");
     PASS();
 }
@@ -1052,7 +1052,7 @@ static void test_node_receive_kinds(void) {
     /* FIRMWARE ONLY, which is the ratchet: this window is for the expensive thing and nothing else */
     const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 300u, 0u, IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_FIRMWARE), 0u);
     ASSERT_TRUE(n > 0, "a window with a kind mask builds");
-    iotdata_node_receive_parse(kv, n, &r);
+    iotdata_node_receive_decode(kv, n, &r);
     ASSERT_TRUE(r.has_kinds && r.kinds == IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_FIRMWARE), "and the mask round-trips");
     ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE), "firmware is accepted");
     ASSERT_TRUE(!iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_THUMBNAIL), "and a thumbnail is not, in THIS window");
@@ -1060,7 +1060,7 @@ static void test_node_receive_kinds(void) {
 
     /* TWO KINDS AT ONCE, because it is a mask and not a selector */
     const size_t n2 = iotdata_node_receive_build(kv, sizeof(kv), 0u, 0u, (uint16_t)(IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_THUMBNAIL) | IOTDATA_CONTENT_KIND_BIT(IOTDATA_CONTENT_KIND_SNAPSHOT)), 0u);
-    iotdata_node_receive_parse(kv, n2, &r);
+    iotdata_node_receive_decode(kv, n2, &r);
     ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_THUMBNAIL) && iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_SNAPSHOT), "both of the two it named");
     ASSERT_TRUE(!iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE), "and not the one it did not");
 
@@ -1068,7 +1068,7 @@ static void test_node_receive_kinds(void) {
        why this landed with no behaviour change anywhere: a holder that has heard nothing behaves
        exactly as it did before the mask existed. */
     ASSERT_EQ(iotdata_node_receive_build(kv, sizeof(kv), 0u, 0u, IOTDATA_CONTENT_KINDS_ANY, 0u), 0u, "an ANY mask states nothing and costs no bytes");
-    iotdata_node_receive_parse(kv, 0, &r);
+    iotdata_node_receive_decode(kv, 0, &r);
     ASSERT_TRUE(!r.has_kinds, "nothing was stated");
     ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE) && iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_THUMBNAIL), "so every kind is accepted");
 
@@ -1080,7 +1080,7 @@ static void test_node_receive_kinds(void) {
     iotdata_kvr_t b;
     iotdata_kvr_init(&b, raw, sizeof(raw));
     iotdata_kvr_add_u16(&b, IOTDATA_NODE_RECEIVE_KINDS, 0u);
-    iotdata_node_receive_parse(raw, b.len, &r);
+    iotdata_node_receive_decode(raw, b.len, &r);
     ASSERT_TRUE(r.has_kinds && r.kinds == 0u, "a zero mask is on the wire");
     ASSERT_TRUE(iotdata_node_receive_accepts_kind(&r, IOTDATA_CONTENT_KIND_FIRMWARE), "and still accepts everything");
 
@@ -1106,7 +1106,7 @@ static void test_node_receive_delay(void) {
 
     const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 0u /* kinds: any */, 3600u);
     ASSERT_TRUE(n > 0, "a delayed window builds");
-    iotdata_node_receive_parse(kv, n, &r);
+    iotdata_node_receive_decode(kv, n, &r);
     ASSERT_TRUE(r.has_delay && r.delay_s == 3600u, "an hour's delay round-trips as seconds");
     ASSERT_EQ(iotdata_node_receive_delay_s(&r), 3600u, "which is the countdown");
     ASSERT_EQ(iotdata_node_receive_window_s(&r), 30u, "and the window beside it is untouched");
@@ -1115,13 +1115,13 @@ static void test_node_receive_delay(void) {
     uint8_t kv0[16];
     const size_t n0 = iotdata_node_receive_build(kv0, sizeof(kv0), 30u, 0u, 0u /* kinds: any */, 0u);
     ASSERT_TRUE(n0 < n && memcmp(kv0, kv, n0) == 0, "a zero delay adds NOTHING to the payload");
-    iotdata_node_receive_parse(kv0, n0, &r);
+    iotdata_node_receive_decode(kv0, n0, &r);
     ASSERT_TRUE(!r.has_delay, "so nothing was stated");
     ASSERT_EQ(iotdata_node_receive_delay_s(&r), 0u, "and an unstated delay reads as now");
 
     /* the cap on the way out: a node cannot state what it cannot mean */
     const size_t nc = iotdata_node_receive_build(kv, sizeof(kv), 30u, 0u, 0u /* kinds: any */, IOTDATA_NODE_RECEIVE_DELAY_S_MAX + 1000u);
-    iotdata_node_receive_parse(kv, nc, &r);
+    iotdata_node_receive_decode(kv, nc, &r);
     ASSERT_EQ(iotdata_node_receive_delay_s(&r), IOTDATA_NODE_RECEIVE_DELAY_S_MAX, "an over-cap delay is capped where it is built");
 
     /* and on the way in, where the number came from somebody else's encoder */
@@ -1130,7 +1130,7 @@ static void test_node_receive_delay(void) {
         iotdata_kvr_t raw;
         iotdata_kvr_init(&raw, rawbuf, sizeof(rawbuf));
         iotdata_kvr_add_u32(&raw, IOTDATA_NODE_RECEIVE_DELAY_S, 7u * 24u * 60u * 60u);
-        iotdata_node_receive_parse(rawbuf, raw.len, &r);
+        iotdata_node_receive_decode(rawbuf, raw.len, &r);
         ASSERT_TRUE(r.has_delay, "a week arriving on the air is CLAMPED");
         ASSERT_EQ(iotdata_node_receive_delay_s(&r), IOTDATA_NODE_RECEIVE_DELAY_S_MAX, "and not discarded, because discarding it would read as NOW");
     }
@@ -1256,20 +1256,20 @@ static void test_node_content_manifest(void) {
         .encoding = IOTDATA_CONTENT_ENCODING(IOTDATA_CONTENT_TYPE_BINARY, IOTDATA_CONTENT_COMPRESS_NONE),
         .name = "sensor-esp32c3-0.9.11",
     };
-    const size_t n = iotdata_content_manifest_pack(buf, sizeof(buf), &put);
+    const size_t n = iotdata_content_manifest_encode(buf, sizeof(buf), &put);
     ASSERT_EQ_U(n, IOTDATA_CONTENT_MANIFEST_SIZE + strlen(put.name), "22 bytes plus the name");
 
     /* The header, read by a decoder that does not yet know what it is looking at. */
     uint8_t kind = 0xFF, tag = 0xFF;
     uint32_t id = 0;
-    ASSERT_TRUE(iotdata_content_header_parse(buf, n, &kind, &tag, &id), "the header parses");
+    ASSERT_TRUE(iotdata_content_header_decode(buf, n, &kind, &tag, &id), "the header parses");
     ASSERT_EQ(kind, IOTDATA_CONTENT_MANIFEST, "sub-kind in the high nibble");
     ASSERT_EQ(tag, 5, "the tag in the low one: here a generation");
     ASSERT_EQ_U(id, 0x001003u, "and the content-id in three bytes");
-    ASSERT_TRUE(iotdata_content_header_parse(buf, n, NULL, NULL, NULL), "every out may be NULL");
+    ASSERT_TRUE(iotdata_content_header_decode(buf, n, NULL, NULL, NULL), "every out may be NULL");
 
     iotdata_content_manifest_t got;
-    ASSERT_TRUE(iotdata_content_manifest_parse(buf, n, &got), "and the manifest parses");
+    ASSERT_TRUE(iotdata_content_manifest_decode(buf, n, &got), "and the manifest parses");
     ASSERT_EQ_U(got.id, put.id, "id");
     ASSERT_EQ(got.generation, put.generation, "generation");
     ASSERT_EQ_U(got.size, put.size, "size");
@@ -1284,20 +1284,20 @@ static void test_node_content_manifest(void) {
     /* A LONE NUL IS NO NAME, and that is the whole of the optionality -- there is no flag and no
        length to say "absent", so the smallest legal manifest is exactly 22 bytes. */
     const iotdata_content_manifest_t bare = { .id = 0x68E001u, .size = 32u, .sig_id = 0x68E002u, .expiry_m = IOTDATA_CONTENT_EXPIRY_INDEFINITE };
-    const size_t bn = iotdata_content_manifest_pack(buf, sizeof(buf), &bare);
+    const size_t bn = iotdata_content_manifest_encode(buf, sizeof(buf), &bare);
     ASSERT_EQ_U(bn, IOTDATA_CONTENT_MANIFEST_SIZE, "22 bytes with no name");
-    ASSERT_TRUE(iotdata_content_manifest_parse(buf, bn, &got) && got.name[0] == '\0', "and it reads back as no name");
+    ASSERT_TRUE(iotdata_content_manifest_decode(buf, bn, &got) && got.name[0] == '\0', "and it reads back as no name");
     ASSERT_EQ(got.expiry_m, IOTDATA_CONTENT_EXPIRY_INDEFINITE, "indefinite is all-ones, as the broadcast id is");
     /* A NULL name is the same statement as an empty one: a caller with nothing to say need not
        reach for a literal to say it with. */
     const iotdata_content_manifest_t nullname = { .id = 0x68E001u, .size = 32u, .name = NULL };
-    ASSERT_EQ_U(iotdata_content_manifest_pack(buf, sizeof(buf), &nullname), IOTDATA_CONTENT_MANIFEST_SIZE, "NULL packs as no name");
+    ASSERT_EQ_U(iotdata_content_manifest_encode(buf, sizeof(buf), &nullname), IOTDATA_CONTENT_MANIFEST_SIZE, "NULL packs as no name");
 
     /* A SIGNATURE STREAM'S OWN MANIFEST names no stream, because hashing the hashes would recurse
        without end. It needs no flag: §4 makes 0x000xxx unassignable, so 0 was never available to
        mean anything else. */
     const iotdata_content_manifest_t sig = { .id = 0x001004u, .size = 2048u, .sig_id = IOTDATA_CONTENT_SIG_NONE };
-    ASSERT_TRUE(iotdata_content_manifest_pack(buf, sizeof(buf), &sig) > 0 && iotdata_content_manifest_parse(buf, IOTDATA_CONTENT_MANIFEST_SIZE, &got), "a signature stream's manifest packs");
+    ASSERT_TRUE(iotdata_content_manifest_encode(buf, sizeof(buf), &sig) > 0 && iotdata_content_manifest_decode(buf, IOTDATA_CONTENT_MANIFEST_SIZE, &got), "a signature stream's manifest packs");
     ASSERT_EQ_U(got.sig_id, IOTDATA_CONTENT_SIG_NONE, "and says so by naming no stream");
 
     PASS();
@@ -1311,8 +1311,7 @@ static void test_node_content_inventory(void) {
     TEST("Node CONTENT INVENTORY, packed positional");
 
     uint8_t buf[128];
-    ASSERT_EQ_U(iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL),
-                IOTDATA_CONTENT_HEADER_SIZE, "the shared header, four bytes like every sub-kind");
+    ASSERT_EQ_U(iotdata_content_header_encode(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, IOTDATA_CONTENT_INVENTORY_ALL), IOTDATA_CONTENT_HEADER_SIZE, "the shared header, four bytes like every sub-kind");
 
     const iotdata_content_inventory_item_t put = {
         .id = 0x001003u,
@@ -1322,43 +1321,40 @@ static void test_node_content_inventory(void) {
         .held = 96u,
         .since_s = 7u,
     };
-    ASSERT_EQ_U(iotdata_content_inventory_item_pack(&buf[IOTDATA_CONTENT_HEADER_SIZE], sizeof(buf) - IOTDATA_CONTENT_HEADER_SIZE, &put), IOTDATA_CONTENT_INVENTORY_ITEM_SIZE,
-                "thirteen bytes, and no name or hash among them");
+    ASSERT_EQ_U(iotdata_content_inventory_item_encode(&buf[IOTDATA_CONTENT_HEADER_SIZE], sizeof(buf) - IOTDATA_CONTENT_HEADER_SIZE, &put), IOTDATA_CONTENT_INVENTORY_ITEM_SIZE, "thirteen bytes, and no name or hash among them");
     const size_t vlen = (size_t)IOTDATA_CONTENT_HEADER_SIZE + (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE;
 
     uint8_t kind = 0xFF, tag = 0xFF;
     uint32_t id = 0xFFFFFFu;
-    ASSERT_TRUE(iotdata_content_header_parse(buf, vlen, &kind, &tag, &id), "the header reads back");
+    ASSERT_TRUE(iotdata_content_header_decode(buf, vlen, &kind, &tag, &id), "the header reads back");
     ASSERT_EQ_U(kind, IOTDATA_CONTENT_INVENTORY, "sub-kind 0x3");
     ASSERT_EQ_U(tag, IOTDATA_NODE_CONTENT_SCOPE_ITEMS, "the TAG is the SCOPE: which question this answers");
     ASSERT_EQ_U(id, IOTDATA_CONTENT_INVENTORY_ALL, "the ID is the SELECTION, and 0 means all of them -- free because 0x000xxx is unassignable");
 
     ASSERT_EQ_U(iotdata_content_inventory_item_count(vlen), 1u, "one entry, derived from the length");
     iotdata_content_inventory_item_t got;
-    ASSERT_TRUE(iotdata_content_inventory_item_parse(buf, vlen, 0, &got), "entry 0 reads back");
+    ASSERT_TRUE(iotdata_content_inventory_item_decode(buf, vlen, 0, &got), "entry 0 reads back");
     ASSERT_EQ_U(got.id, put.id, "id");
     ASSERT_EQ_U(got.state, put.state, "state");
     ASSERT_EQ_U(got.flags, put.flags, "flags");
     ASSERT_EQ_U(got.size, put.size, "size, in BYTES -- the width and unit MANIFEST's own size uses");
     ASSERT_EQ_U(got.held, put.held, "held, likewise, so a short final chunk costs no precision");
     ASSERT_EQ_U(got.since_s, put.since_s, "and when it last moved");
-    ASSERT_TRUE(!iotdata_content_inventory_item_parse(buf, vlen, 1, &got), "and there is no second entry to read");
+    ASSERT_TRUE(!iotdata_content_inventory_item_decode(buf, vlen, 1, &got), "and there is no second entry to read");
 
     /* SELECTION BY ID travels in the header, so a reply about one object looks like every other
        sub-kind: the id in the header IS that object's. */
-    ASSERT_TRUE(iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, 0x001003u) != 0, "a selected answer packs");
-    ASSERT_TRUE(iotdata_content_header_parse(buf, sizeof(buf), &kind, &tag, &id) && tag == IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS && id == 0x001003u,
-                "and names both the scope and the one object");
+    ASSERT_TRUE(iotdata_content_header_encode(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, 0x001003u) != 0, "a selected answer packs");
+    ASSERT_TRUE(iotdata_content_header_decode(buf, sizeof(buf), &kind, &tag, &id) && tag == IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS && id == 0x001003u, "and names both the scope and the one object");
 
     /* REFUSED, NOT CLIPPED, as a manifest is: a truncated entry is not a smaller entry. */
-    ASSERT_EQ_U(iotdata_content_inventory_item_pack(buf, IOTDATA_CONTENT_INVENTORY_ITEM_SIZE - 1u, &put), 0u, "a value one byte short refuses");
+    ASSERT_EQ_U(iotdata_content_inventory_item_encode(buf, IOTDATA_CONTENT_INVENTORY_ITEM_SIZE - 1u, &put), 0u, "a value one byte short refuses");
     const iotdata_content_inventory_item_t wide = { .id = 0x1000000u };
-    ASSERT_EQ_U(iotdata_content_inventory_item_pack(buf, sizeof(buf), &wide), 0u, "and an id past u24 refuses");
+    ASSERT_EQ_U(iotdata_content_inventory_item_encode(buf, sizeof(buf), &wide), 0u, "and an id past u24 refuses");
     ASSERT_EQ_U(iotdata_content_inventory_item_count(IOTDATA_CONTENT_HEADER_SIZE), 0u, "a header with no entries is an answer with no entries");
 
     /* CAPACITY is what a builder asks before it starts: the largest TLV value holds eighteen. */
-    ASSERT_EQ_U(iotdata_content_inventory_item_capacity(IOTDATA_TLV_VALUE_MAX), (IOTDATA_TLV_VALUE_MAX - IOTDATA_CONTENT_HEADER_SIZE) / IOTDATA_CONTENT_INVENTORY_ITEM_SIZE,
-                "capacity is derived, not stated twice");
+    ASSERT_EQ_U(iotdata_content_inventory_item_capacity(IOTDATA_TLV_VALUE_MAX), (IOTDATA_TLV_VALUE_MAX - IOTDATA_CONTENT_HEADER_SIZE) / IOTDATA_CONTENT_INVENTORY_ITEM_SIZE, "capacity is derived, not stated twice");
 
     PASS();
 }
@@ -1369,16 +1365,16 @@ static void test_node_content_inventory_manifests(void) {
     TEST("Node CONTENT INVENTORY, the manifests scope: nested manifest values");
 
     uint8_t buf[256];
-    size_t at = iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, IOTDATA_CONTENT_INVENTORY_ALL);
+    size_t at = iotdata_content_header_encode(buf, sizeof(buf), IOTDATA_CONTENT_INVENTORY, IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS, IOTDATA_CONTENT_INVENTORY_ALL);
     ASSERT_EQ_U(at, IOTDATA_CONTENT_HEADER_SIZE, "the same shared header");
 
     /* PACKED BY THE MANIFEST'S OWN PACKER, not by anything this scope owns. */
     const iotdata_content_manifest_t one = { .id = 0x001003u, .generation = 5u, .size = 448u, .hash = 0xABCDEF0123456789u, .sig_id = 0x001009u, .expiry_m = 60u, .encoding = 0x10u, .name = "image-0.9.11" };
     const iotdata_content_manifest_t two = { .id = 0x601001u, .generation = 0u, .size = 64u, .hash = 1u, .sig_id = IOTDATA_CONTENT_SIG_NONE, .expiry_m = IOTDATA_CONTENT_EXPIRY_INDEFINITE, .name = "" };
-    size_t n = iotdata_content_manifest_pack(&buf[at], sizeof(buf) - at, &one);
+    size_t n = iotdata_content_manifest_encode(&buf[at], sizeof(buf) - at, &one);
     ASSERT_EQ_U(n, (size_t)IOTDATA_CONTENT_MANIFEST_SIZE + strlen(one.name), "entry 0 is a manifest value, header and all");
     at += n;
-    n = iotdata_content_manifest_pack(&buf[at], sizeof(buf) - at, &two);
+    n = iotdata_content_manifest_encode(&buf[at], sizeof(buf) - at, &two);
     ASSERT_EQ_U(n, (size_t)IOTDATA_CONTENT_MANIFEST_SIZE, "entry 1 is one with no name, which is the minimum 22");
     at += n;
 
@@ -1482,52 +1478,52 @@ static void test_node_content_manifest_refusals(void) {
 
     uint8_t buf[128];
     const iotdata_content_manifest_t m = { .id = 0x001003u, .size = 448u, .sig_id = 0x001004u, .name = "x" };
-    const size_t n = iotdata_content_manifest_pack(buf, sizeof(buf), &m);
+    const size_t n = iotdata_content_manifest_encode(buf, sizeof(buf), &m);
     ASSERT_EQ_U(n, IOTDATA_CONTENT_MANIFEST_SIZE + 1u, "the reference manifest is 23 bytes");
 
     /* NEVER TRUNCATED TO FIT: a half-stated offer is not a smaller offer. */
     for (size_t room = 0; room < n; room++)
-        ASSERT_EQ_U(iotdata_content_manifest_pack(buf, room, &m), 0u, "a buffer one byte short writes nothing");
-    ASSERT_EQ_U(iotdata_content_manifest_pack(buf, n, &m), n, "and exactly enough writes it");
+        ASSERT_EQ_U(iotdata_content_manifest_encode(buf, room, &m), 0u, "a buffer one byte short writes nothing");
+    ASSERT_EQ_U(iotdata_content_manifest_encode(buf, n, &m), n, "and exactly enough writes it");
 
     /* Fields wider than their wire width are the caller's mistake, not something to silently mask
        off -- a size of 0x1000000 that packed as 0 would advertise an empty object. */
     const iotdata_content_manifest_t big = { .id = 0x001003u, .size = IOTDATA_CONTENT_SIZE_MAX + 1u };
-    ASSERT_EQ_U(iotdata_content_manifest_pack(buf, sizeof(buf), &big), 0u, "a size past u24 is refused");
+    ASSERT_EQ_U(iotdata_content_manifest_encode(buf, sizeof(buf), &big), 0u, "a size past u24 is refused");
     const iotdata_content_manifest_t bigid = { .id = IOTDATA_CONTENT_ID_MAX + 1u, .size = 32u };
-    ASSERT_EQ_U(iotdata_content_manifest_pack(buf, sizeof(buf), &bigid), 0u, "and so is an id past u24");
+    ASSERT_EQ_U(iotdata_content_manifest_encode(buf, sizeof(buf), &bigid), 0u, "and so is an id past u24");
     const iotdata_content_manifest_t bigtag = { .id = 0x001003u, .size = 32u, .generation = 16u };
-    ASSERT_EQ_U(iotdata_content_manifest_pack(buf, sizeof(buf), &bigtag), 0u, "the tag is four bits, and 16 is not one");
+    ASSERT_EQ_U(iotdata_content_manifest_encode(buf, sizeof(buf), &bigtag), 0u, "the tag is four bits, and 16 is not one");
 
     /* A value SHORTER than 22 bytes cannot be a manifest whatever it holds. */
-    (void)iotdata_content_manifest_pack(buf, sizeof(buf), &m);
+    (void)iotdata_content_manifest_encode(buf, sizeof(buf), &m);
     iotdata_content_manifest_t got;
     for (size_t vlen = 0; vlen < IOTDATA_CONTENT_MANIFEST_SIZE; vlen++)
-        ASSERT_TRUE(!iotdata_content_manifest_parse(buf, vlen, &got), "a short value is not a manifest");
+        ASSERT_TRUE(!iotdata_content_manifest_decode(buf, vlen, &got), "a short value is not a manifest");
 
     /* WRONG SUB-KIND, RIGHT LENGTH. A RANGES value of 22 bytes is well-formed as RANGES and must
        not be read as the manifest it is not -- which is what switching on the nibble is for. */
-    (void)iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_RANGES, 3u, 0x001003u);
-    ASSERT_TRUE(!iotdata_content_manifest_parse(buf, IOTDATA_CONTENT_MANIFEST_SIZE, &got), "RANGES is not a MANIFEST");
-    (void)iotdata_content_header_pack(buf, sizeof(buf), IOTDATA_CONTENT_CHUNKS, 3u, 0x001003u);
-    ASSERT_TRUE(!iotdata_content_manifest_parse(buf, IOTDATA_CONTENT_MANIFEST_SIZE, &got), "nor is CHUNKS");
+    (void)iotdata_content_header_encode(buf, sizeof(buf), IOTDATA_CONTENT_RANGES, 3u, 0x001003u);
+    ASSERT_TRUE(!iotdata_content_manifest_decode(buf, IOTDATA_CONTENT_MANIFEST_SIZE, &got), "RANGES is not a MANIFEST");
+    (void)iotdata_content_header_encode(buf, sizeof(buf), IOTDATA_CONTENT_CHUNKS, 3u, 0x001003u);
+    ASSERT_TRUE(!iotdata_content_manifest_decode(buf, IOTDATA_CONTENT_MANIFEST_SIZE, &got), "nor is CHUNKS");
 
     /* AN UNTERMINATED NAME IS NOT A MANIFEST. There is no length field to consult for a second
        opinion about where the name ends, which is exactly the property that choice was made for --
        so a value whose tail is all name and no terminator has to be refused rather than guessed at. */
-    (void)iotdata_content_manifest_pack(buf, sizeof(buf), &m);
+    (void)iotdata_content_manifest_encode(buf, sizeof(buf), &m);
     memset(&buf[21], 'A', 8); /* clobber the terminator and run on */
-    ASSERT_TRUE(!iotdata_content_manifest_parse(buf, 21u + 8u, &got), "no terminator inside the value");
+    ASSERT_TRUE(!iotdata_content_manifest_decode(buf, 21u + 8u, &got), "no terminator inside the value");
     buf[28] = '\0';
-    ASSERT_TRUE(iotdata_content_manifest_parse(buf, 21u + 8u, &got) && strcmp(got.name, "AAAAAAA") == 0, "and one at the last byte is enough");
+    ASSERT_TRUE(iotdata_content_manifest_decode(buf, 21u + 8u, &got) && strcmp(got.name, "AAAAAAA") == 0, "and one at the last byte is enough");
 
     /* A LONGER VALUE IS ACCEPTED AND ITS TAIL IGNORED, which is the weak extensibility positional
        packing keeps for nothing: a field appended after the name is never read by a decoder that
        stops when it has consumed what it knows. New fields therefore go at the END. */
-    const size_t base = iotdata_content_manifest_pack(buf, sizeof(buf), &m);
+    const size_t base = iotdata_content_manifest_encode(buf, sizeof(buf), &m);
     buf[base] = 0xAAu;
     buf[base + 1u] = 0xBBu;
-    ASSERT_TRUE(iotdata_content_manifest_parse(buf, base + 2u, &got), "a value with an unknown tail still parses");
+    ASSERT_TRUE(iotdata_content_manifest_decode(buf, base + 2u, &got), "a value with an unknown tail still parses");
     ASSERT_TRUE(strcmp(got.name, "x") == 0, "and the name stops where its terminator says");
 
     PASS();
@@ -1575,10 +1571,10 @@ static void test_node_variant_tlv(void) {
     ASSERT_TRUE(stated <= slots, "trailing empty slots are trimmed");
 
     uint8_t val[256];
-    const size_t vlen = iotdata_node_variant_encode(def, 0, val, sizeof(val));
+    const size_t vlen = iotdata_node_variant_encode_entry(def, 0, val, sizeof(val));
     ASSERT_TRUE(vlen > 0 && ((vlen - 1u) % 2u) == 0, "encoded: a variant byte, then two a slot");
     ASSERT_EQ(iotdata_node_variant_of(val, vlen), 0, "the value says which variant it is");
-    ASSERT_EQ(iotdata_node_variant_decode(val, vlen), stated, "the count is what was stated");
+    ASSERT_EQ(iotdata_node_variant_decode_entry(val, vlen), stated, "the count is what was stated");
 
     /* every slot comes back as the field it went in as, in the same position -- including the
        trimmed tail, which must read as NONE rather than as something else */
@@ -1595,11 +1591,11 @@ static void test_node_variant_tlv(void) {
 
     /* a value whose slot bytes do not pair up cannot be an array of u16 */
     const uint8_t odd[] = { 0x00, 0x00, 0x01, 0x02 };
-    ASSERT_EQ(iotdata_node_variant_decode(odd, sizeof(odd)), 0, "odd remainder rejected");
+    ASSERT_EQ(iotdata_node_variant_decode_entry(odd, sizeof(odd)), 0, "odd remainder rejected");
     /* and a variant number out of range is not a variant at all */
     const uint8_t bad[] = { IOTDATA_VARIANT_RESERVED, 0x00, 0x01 };
     ASSERT_EQ(iotdata_node_variant_of(bad, sizeof(bad)), IOTDATA_NODE_VARIANT_NONE, "the mesh variant is never a definition");
-    ASSERT_EQ(iotdata_node_variant_encode(def, 0, val, 1), 0, "no room, no encode");
+    ASSERT_EQ(iotdata_node_variant_encode_entry(def, 0, val, 1), 0, "no room, no encode");
 
     /* NAMES: the variant's own name, then one per slot, each NUL-terminated */
     uint8_t nm[256];

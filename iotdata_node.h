@@ -46,6 +46,59 @@
  * the packet.
  *
  * ---------------------------------------------------------------------------------------------
+ * WHAT encode, decode AND parse MEAN, across every node header
+ *
+ * One axis, and every name on it is relative to the same end:
+ *
+ *     wire bytes   <--  encode --   a struct   --  decode -->   JSON, or a string a human reads
+ *
+ * encode always moves TOWARD the compact form a frame carries; decode always moves AWAY from it,
+ * toward whoever has to read the thing. So iotdata_node_status_encode() fills a kvr,
+ * iotdata_node_receive_decode() takes one apart, and iotdata_node_status_decode_json() renders
+ * one for a subscriber. Where a function crosses the whole line it still reads correctly:
+ * iotdata_node_control_encode_json() consumes an operator's JSON and yields a command bound for
+ * the air, which is the encode direction however it is spelled.
+ *
+ * THE TRAP is the rule "encode means serialise, so struct -> JSON must be encode". It does not
+ * here: JSON is the READER's end of the axis, not a second wire. Flipping the _json names to match
+ * that guess would put `encode` on both ends of one line and leave no word for the direction a
+ * frame actually travels.
+ *
+ * parse IS A THIRD WORD, AND IT IS NOT ON THE AXIS. It means the input is TEXT a person wrote --
+ * a console line, a .cfg row -- rather than bytes off the air:
+ *
+ *     iotdata_node_settings_rules_parse()   "status:3600 version:0" -> rules
+ *     _iotdata_node_config_parse()          one .cfg value           -> a typed config value
+ *
+ * Those two are deliberately NOT *_encode, though by the axis that is the direction they move.
+ * `settings_rules_encode(text, ...)` would read as "produce text", which is the opposite of what
+ * it does. Keeping `parse` for text makes the input type visible in the name: a function with
+ * `parse` in it takes a string, and one with `encode` or `decode` takes a struct or a frame.
+ *
+ * TWO LEVELS, AND THE PLAIN NAME IS THE TLV'S. Most subjects have one encoder, so `<subject>_encode`
+ * is unambiguous. CONFIG and VARIANT have two -- one for a single row or entry, one for the whole
+ * TLV -- and there the plain name belongs to the TLV, because that is the one a build table calls
+ * and the one every other subject's plain name means. The item level says what one item is:
+ *
+ *     iotdata_node_config_encode()          the whole CONFIG value, paged
+ *     iotdata_node_config_encode_row()      one [id|type][value] record
+ *     iotdata_node_config_decode_row()      one record back into the table
+ *     iotdata_node_variant_encode()         the whole VARIANT value, paged
+ *     iotdata_node_variant_encode_entry()   one variant's field list   } the pair the two
+ *     iotdata_node_variant_encode_names()   one variant's labels       } VARIANT keys carry
+ *     iotdata_node_variant_decode_entry()   how many slots one states
+ *
+ * VARIANT is the one that shows why the suffix is not pedantry: its plain `_encode` is the TLV and
+ * its plain `_decode` WAS the single entry, so one subject had the two levels on the same unmarked
+ * name pointing opposite ways. Nothing caught it, because the two were never called together.
+ *
+ * WORTH KNOWING WHY THIS NEEDED SAYING: before the rename these two levels used different words
+ * -- `encode`/`decode` at the item level and `pack` at the TLV level -- so the collision was
+ * invisible until both levels wanted the same word. Unifying on one axis is what exposed it, and
+ * a suffix is the honest fix: the level is a real distinction and the old names hid it behind a
+ * synonym rather than stating it.
+ *
+ * ---------------------------------------------------------------------------------------------
  * CONTROL
  *
  * Each control command is its own key; a single CONTROL TLV may therefore carry several commands,
@@ -162,21 +215,21 @@
  * because a countdown to a window has to resolve at least as finely as the window it precedes.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_RECEIVE_DURATION_S        0x00                   /* u16 seconds the receiver stays on                 */
+#define IOTDATA_NODE_RECEIVE_DURATION_S        0x00 /* u16 seconds the receiver stays on                 */
 /* u16 bitmask, bit N = "I accept SYSTEM TLV type N". It was a u32 documented over the whole TLV
    space, which ends at IOTDATA_TLV_TYPE_MAX = 63 -- so types 32..63 had no bit and the field's width
    disagreed with the space it addressed. Narrowed rather than widened, because the set worth
    narrowing a window to is the system set: 16 bits cover 0x00..0x0F against a system space that ends
    at 0x09, and a proprietary type is not something a holder can reason about anyway. Nothing ever
    set it, so no frame on the air carried it and the width cost nothing to change. */
-#define IOTDATA_NODE_RECEIVE_TYPES             0x01                   /* u16 bitmask, bit N = "I accept system TLV type N" */
+#define IOTDATA_NODE_RECEIVE_TYPES             0x01 /* u16 bitmask, bit N = "I accept system TLV type N" */
 /* FUTURE IMPLEMENTATION, and the state of it is written down rather than left to be rediscovered:
    the codec is complete at both ends, NO PRODUCER states a delay (iotdata_node_receive_append()
    passes 0), and a holder records the opening INSTANT but arms no timer for it -- so a delayed
    window is HELD rather than mis-delivered, and costs a delivery rather than earning one. The
    missing half is the trigger. Specified in NOTES_NODE §3.1, which also keeps the reason a delay is
    an ANNOUNCEMENT and not a setting. */
-#define IOTDATA_NODE_RECEIVE_DELAY_S           0x02                   /* u32 seconds until it opens; absent = 0 = now      */
+#define IOTDATA_NODE_RECEIVE_DELAY_S           0x02 /* u32 seconds until it opens; absent = 0 = now      */
 /* WHAT THE WINDOW IS FOR, at the granularity that matters: a u16 bitmask over CONTENT's KIND
  * vocabulary (IOTDATA_CONTENT_KIND_*), bit N = "I accept kind N". 0 narrows nothing.
  *
@@ -196,11 +249,11 @@
  * belong with the content transfer: a relay or gateway withholding manifests and content outside
  * the mask, and a receiver screening what arrives anyway. Both want MANIFEST to state an object's
  * kind, which it does not yet -- noted in NOTES_CONTENT. */
-#define IOTDATA_NODE_RECEIVE_KINDS             0x03                   /* u16 bitmask, bit N = "I accept content kind N"    */
+#define IOTDATA_NODE_RECEIVE_KINDS             0x03 /* u16 bitmask, bit N = "I accept content kind N"    */
 
 /* WHAT AN OBJECT IS FOR, which is a different question from what it is WRAPPED IN: the type nibble
  * above says binary / bsdiff / tarball / zipfile, and a KIND says firmware / coredump / snapshot /
- * thumbnail. TABLE 2 has promised this vocabulary as CONTENT's `specific` since the settings
+ * thumbnail. TABLE 2b has promised this vocabulary as CONTENT's `specific` since the settings
  * redesign and left it [NOT DEFINED YET]; RECEIVE's window mask is the first thing that needs it
  * (U2), so it is defined here -- with CONTENT, which owns objects -- rather than beside the mask
  * that happens to use it.
@@ -212,13 +265,13 @@
  * carries one, so nothing can SCREEN by kind yet -- see the note by IOTDATA_NODE_RECEIVE_KINDS. The
  * vocabulary is defined first because the mask that selects over it is what a node advertises, and
  * a mask whose values mean nothing agreed is worse than no mask. */
-#define IOTDATA_CONTENT_KIND_FIRMWARE               0x0 /* an image to RUN: the OTA case, and the expensive one */
-#define IOTDATA_CONTENT_KIND_COREDUMP               0x1 /* what a node left behind when it crashed  */
-#define IOTDATA_CONTENT_KIND_SNAPSHOT               0x2 /* a reading set or a log extract: data     */
-#define IOTDATA_CONTENT_KIND_THUMBNAIL              0x3 /* something to LOOK at: the cheap, frequent case */
-#define IOTDATA_CONTENT_KIND_MAX                    0x0F
-#define IOTDATA_CONTENT_KIND_BIT(k)                 ((uint16_t)(1u << ((uint8_t)(k) & (uint8_t)IOTDATA_CONTENT_KIND_MAX)))
-#define IOTDATA_CONTENT_KINDS_ANY                   0x0000u /* a mask that narrows nothing: the default everywhere */
+#define IOTDATA_CONTENT_KIND_FIRMWARE          0x0 /* an image to RUN: the OTA case, and the expensive one */
+#define IOTDATA_CONTENT_KIND_COREDUMP          0x1 /* what a node left behind when it crashed  */
+#define IOTDATA_CONTENT_KIND_SNAPSHOT          0x2 /* a reading set or a log extract: data     */
+#define IOTDATA_CONTENT_KIND_THUMBNAIL         0x3 /* something to LOOK at: the cheap, frequent case */
+#define IOTDATA_CONTENT_KIND_MAX               0x0F
+#define IOTDATA_CONTENT_KIND_BIT(k)            ((uint16_t)(1u << ((uint8_t)(k) & (uint8_t)IOTDATA_CONTENT_KIND_MAX)))
+#define IOTDATA_CONTENT_KINDS_ANY              0x0000u /* a mask that narrows nothing: the default everywhere */
 
 #define IOTDATA_NODE_RECEIVE_DELAY_S_MAX       (2u * 24u * 60u * 60u) /* safety measure */
 
@@ -576,7 +629,7 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 
 #define IOTDATA_NODE_STATUS_SCOPE_NODE                 0x01 /* the node's scalars, counts included             */
 #define IOTDATA_NODE_STATUS_SCOPE_MESH                 0x02 /* the mesh's scalars, counts included             */
-#define IOTDATA_NODE_STATUS_SCOPE_NODE_PEERS                0x04 /* the node peers table's entries                  */
+#define IOTDATA_NODE_STATUS_SCOPE_NODE_PEERS           0x04 /* the node peers table's entries                  */
 #define IOTDATA_NODE_STATUS_SCOPE_FILTERS              0x08 /* the node filters table's entries                */
 #define IOTDATA_NODE_STATUS_SCOPE_MESH_PEERS           0x10 /* the nesg peers table's entries                  */
 #define IOTDATA_NODE_STATUS_SCOPE_CONTENT              0x20 /* the content VOLUME group (§15)                  */
@@ -607,25 +660,46 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * about the peers tables: a wire value living in the implementations that happen to use it, where
  * two of them can part company and the header that defines the wire says nothing. A scope is part
  * of a subject's vocabulary, so it belongs here with STATUS's. */
+/* THE ROW ID SPACE, which is the wire's and so is stated here -- twelve bits, carried in the u16
+   `rec` as [id:12][type:4]. It was in iotdata_node_config.h, where the control vocabulary could not
+   see it to refuse an impossible id, and where it read as a property of one module rather than of
+   the format. A ROW ID IS CONFIG'S ADDRESSING UNIT: it is what a selection of config rows names,
+   exactly as a key is for a kvr subject, which is why its width belongs with the protocol. */
+#define IOTDATA_NODE_CONFIG_ID_MAX                     0x0FFFu
+#define IOTDATA_NODE_CONFIG_ID_PROPRIETARY             0x0800u /* the upper half of the id space is the vendor's */
+
 #define IOTDATA_NODE_CONFIG_SCOPE_ALL                  0x00 /* the whole table (the default)   */
 #define IOTDATA_NODE_CONFIG_SCOPE_WRITTEN              0x01 /* only the rows the last write named */
 
+/* THE WORDS FOR THEM, here beside the values rather than in whichever medium wanted them first --
+   the same rule the scope itself is here for. A console and a JSON command then spell the scope the
+   same way because there is only one spelling (2026-11-26, with CONFIG's row selection). */
+static inline const char *iotdata_node_config_scope_str(const uint8_t scope) {
+    return (scope == IOTDATA_NODE_CONFIG_SCOPE_WRITTEN) ? "written" : "all";
+}
+static inline bool iotdata_node_config_scope_is_name(const char *const s) {
+    return s != NULL && (strcmp(s, "all") == 0 || strcmp(s, "written") == 0);
+}
+static inline uint8_t iotdata_node_config_scope_from_name(const char *const s) {
+    return (s != NULL && strcmp(s, "written") == 0) ? (uint8_t)IOTDATA_NODE_CONFIG_SCOPE_WRITTEN : (uint8_t)IOTDATA_NODE_CONFIG_SCOPE_ALL;
+}
+
 /* --- 0x00..0x3F  any node -------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_STATUS_UPTIME_S                   0x00 /* u32 seconds, this session                       */
-#define IOTDATA_NODE_STATUS_LIFETIME_S                 0x01 /* u32 seconds, cumulative across boots            */
-#define IOTDATA_NODE_STATUS_RESTARTS                   0x02 /* u16 boots                                       */
-#define IOTDATA_NODE_STATUS_REASON                     0x03 /* u8, IOTDATA_NODE_REASON_*                       */
-#define IOTDATA_NODE_STATUS_TEMPERATURE_C              0x04 /* i8 degrees C                                    */
-#define IOTDATA_NODE_STATUS_SUPPLY_MV                  0x05 /* u16 millivolts                                  */
-#define IOTDATA_NODE_STATUS_HEAP_FREE_BYTES            0x06 /* u32 bytes free now                              */
-#define IOTDATA_NODE_STATUS_HEAP_MIN_BYTES             0x07 /* u32 bytes, lowest free seen                     */
-#define IOTDATA_NODE_STATUS_ACTIVE_S                   0x08 /* u32 seconds awake this session (vs asleep)      */
+#define IOTDATA_NODE_STATUS_UPTIME_S                  0x00 /* u32 seconds, this session                       */
+#define IOTDATA_NODE_STATUS_LIFETIME_S                0x01 /* u32 seconds, cumulative across boots            */
+#define IOTDATA_NODE_STATUS_RESTARTS                  0x02 /* u16 boots                                       */
+#define IOTDATA_NODE_STATUS_REASON                    0x03 /* u8, IOTDATA_NODE_REASON_*                       */
+#define IOTDATA_NODE_STATUS_TEMPERATURE_C             0x04 /* i8 degrees C                                    */
+#define IOTDATA_NODE_STATUS_SUPPLY_MV                 0x05 /* u16 millivolts                                  */
+#define IOTDATA_NODE_STATUS_HEAP_FREE_BYTES           0x06 /* u32 bytes free now                              */
+#define IOTDATA_NODE_STATUS_HEAP_MIN_BYTES            0x07 /* u32 bytes, lowest free seen                     */
+#define IOTDATA_NODE_STATUS_ACTIVE_S                  0x08 /* u32 seconds awake this session (vs asleep)      */
 
-#define IOTDATA_NODE_STATUS_NODE_PEERS_COUNT             0x09 /* u8 rows in the whole table                      */
-#define IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY             0x0A /* one row, repeated -- see below                  */
-#define IOTDATA_NODE_STATUS_FILTERS_COUNT              0x0B /* u8 rows in the whole table                      */
-#define IOTDATA_NODE_STATUS_FILTERS_ENTRY              0x0C /* one row, repeated -- see below                  */
+#define IOTDATA_NODE_STATUS_NODE_PEERS_COUNT          0x09 /* u8 rows in the whole table                      */
+#define IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY          0x0A /* one row, repeated -- see below                  */
+#define IOTDATA_NODE_STATUS_FILTERS_COUNT             0x0B /* u8 rows in the whole table                      */
+#define IOTDATA_NODE_STATUS_FILTERS_ENTRY             0x0C /* one row, repeated -- see below                  */
 /* 0x0D and 0x0E ARE RETIRED, NOT FREE. They were CONTENT_COUNT and CONTENT_ENTRY -- a 13-byte row
    per object, in a health report that therefore grew with a node's disk -- until the volume summary
    below replaced them (NOTES_CONTENT §15). They are left unassigned on purpose: a node that has not
@@ -633,15 +707,15 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
    as whatever took the number. A reader that no longer knows them renders them as unknown keys,
    which is the honest answer and the one a kvr gives for free. */
 
-#define IOTDATA_NODE_STATUS_IMAGE                      0x0F /* u8 [slot:4][state:4] -- see IMAGE below         */
-#define IOTDATA_NODE_STATUS_IMAGE_STATE_UNKNOWN        0x0  /* no opinion: not slotted, or unreadable           */
-#define IOTDATA_NODE_STATUS_IMAGE_STATE_VALID          0x1  /* confirmed; this is the image to keep             */
-#define IOTDATA_NODE_STATUS_IMAGE_STATE_PENDING        0x2  /* ON PROBATION: booted, not yet confirmed          */
-#define IOTDATA_NODE_STATUS_IMAGE_STATE_NEW            0x3  /* selected for next boot, never run                */
-#define IOTDATA_NODE_STATUS_IMAGE_STATE_INVALID        0x4  /* marked bad; rolled back from                     */
-#define IOTDATA_NODE_STATUS_IMAGE_STATE_ABORTED        0x5  /* probation ended without a verdict                */
-#define IOTDATA_NODE_STATUS_IMAGE_SLOT_FACTORY         0xE
-#define IOTDATA_NODE_STATUS_IMAGE_SLOT_UNKNOWN         0xF
+#define IOTDATA_NODE_STATUS_IMAGE                     0x0F /* u8 [slot:4][state:4] -- see IMAGE below         */
+#define IOTDATA_NODE_STATUS_IMAGE_STATE_UNKNOWN       0x0  /* no opinion: not slotted, or unreadable           */
+#define IOTDATA_NODE_STATUS_IMAGE_STATE_VALID         0x1  /* confirmed; this is the image to keep             */
+#define IOTDATA_NODE_STATUS_IMAGE_STATE_PENDING       0x2  /* ON PROBATION: booted, not yet confirmed          */
+#define IOTDATA_NODE_STATUS_IMAGE_STATE_NEW           0x3  /* selected for next boot, never run                */
+#define IOTDATA_NODE_STATUS_IMAGE_STATE_INVALID       0x4  /* marked bad; rolled back from                     */
+#define IOTDATA_NODE_STATUS_IMAGE_STATE_ABORTED       0x5  /* probation ended without a verdict                */
+#define IOTDATA_NODE_STATUS_IMAGE_SLOT_FACTORY        0xE
+#define IOTDATA_NODE_STATUS_IMAGE_SLOT_UNKNOWN        0xF
 
 /* DOES THIS NODE RETAIN ANYTHING ACROSS A RESTART, and is it still managing to?
  *
@@ -660,11 +734,11 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * so it will never persist anything, and that is knowable at startup rather than after the first
  * loss. A simulator carrying eight stations' settings against a 512-byte ceiling spent its life
  * here and said nothing. */
-#define IOTDATA_NODE_STATUS_PERSIST                    0x10 /* u8, IOTDATA_NODE_STATUS_PERSIST_*               */
-#define IOTDATA_NODE_STATUS_PERSIST_NONE               0x00 /* no store: it retains nothing, by design         */
-#define IOTDATA_NODE_STATUS_PERSIST_OK                 0x01 /* a store, and it fits, and writes are landing    */
-#define IOTDATA_NODE_STATUS_PERSIST_OVERSIZE           0x02 /* the blocks exceed the ceiling: NEVER persists   */
-#define IOTDATA_NODE_STATUS_PERSIST_FAILING            0x03 /* it fits, but a write was refused anyway         */
+#define IOTDATA_NODE_STATUS_PERSIST                   0x10 /* u8, IOTDATA_NODE_STATUS_PERSIST_*               */
+#define IOTDATA_NODE_STATUS_PERSIST_NONE              0x00 /* no store: it retains nothing, by design         */
+#define IOTDATA_NODE_STATUS_PERSIST_OK                0x01 /* a store, and it fits, and writes are landing    */
+#define IOTDATA_NODE_STATUS_PERSIST_OVERSIZE          0x02 /* the blocks exceed the ceiling: NEVER persists   */
+#define IOTDATA_NODE_STATUS_PERSIST_FAILING           0x03 /* it fits, but a write was refused anyway         */
 /* THE CONTENT VOLUME, which is the one group that used to be a TABLE (NOTES_CONTENT §15). STATUS
  * answers "what shape is what this node is carrying, and is it filling up" in a FIXED number of
  * bytes; CONTENT's own TLV answers "which objects", for whoever has decided they care. A listing on
@@ -686,49 +760,49 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * about bytes and §15's record exists to stop a chunk count standing in for a size. Progress is
  * CHUNKS, because it is read by WATCHING IT CLIMB rather than by arithmetic, and a chunk is what
  * the transfer moves -- so "14 of 112" is already in the unit RANGES and CHUNKS will speak. */
-#define IOTDATA_NODE_STATUS_CONTENT_OBJECTS            0x11 /* u8 objects this node KNOWS of -- the items scope's population */
-#define IOTDATA_NODE_STATUS_CONTENT_COMPLETE           0x12 /* u8 of those, how many are whole                 */
-#define IOTDATA_NODE_STATUS_CONTENT_MANIFESTS          0x13 /* u8 rows in the offers table: what it can DESCRIBE */
-#define IOTDATA_NODE_STATUS_CONTENT_BYTES_HELD         0x14 /* u32 bytes actually present, summed              */
-#define IOTDATA_NODE_STATUS_CONTENT_CHUNKS_HELD        0x15 /* u32 the PROGRESS pair: held against wanted,     */
-#define IOTDATA_NODE_STATUS_CONTENT_CHUNKS_WANTED      0x16 /* u32 summed over every object (§15)              */
-#define IOTDATA_NODE_STATUS_CONTENT_IDLE_AVG_S         0x17 /* u32 mean seconds since an object last moved     */
-#define IOTDATA_NODE_STATUS_CONTENT_SPACE_FREE_BYTES   0x18 /* u32 what the store says is left                 */
-#define IOTDATA_NODE_STATUS_CONTENT_PERSISTENT         0x19 /* u8 bool: does what is held survive a power cycle */
+#define IOTDATA_NODE_STATUS_CONTENT_OBJECTS           0x11 /* u8 objects this node KNOWS of -- the items scope's population */
+#define IOTDATA_NODE_STATUS_CONTENT_COMPLETE          0x12 /* u8 of those, how many are whole                 */
+#define IOTDATA_NODE_STATUS_CONTENT_MANIFESTS         0x13 /* u8 rows in the offers table: what it can DESCRIBE */
+#define IOTDATA_NODE_STATUS_CONTENT_BYTES_HELD        0x14 /* u32 bytes actually present, summed              */
+#define IOTDATA_NODE_STATUS_CONTENT_CHUNKS_HELD       0x15 /* u32 the PROGRESS pair: held against wanted,     */
+#define IOTDATA_NODE_STATUS_CONTENT_CHUNKS_WANTED     0x16 /* u32 summed over every object (§15)              */
+#define IOTDATA_NODE_STATUS_CONTENT_IDLE_AVG_S        0x17 /* u32 mean seconds since an object last moved     */
+#define IOTDATA_NODE_STATUS_CONTENT_SPACE_FREE_BYTES  0x18 /* u32 what the store says is left                 */
+#define IOTDATA_NODE_STATUS_CONTENT_PERSISTENT        0x19 /* u8 bool: does what is held survive a power cycle */
 
-#define IOTDATA_NODE_STATUS_IMAGE_PACK(slot, state)    ((uint8_t)((((uint8_t)(slot) & 0x0Fu) << 4) | ((uint8_t)(state) & 0x0Fu)))
-#define IOTDATA_NODE_STATUS_IMAGE_SLOT_OF(v)           ((uint8_t)(((uint8_t)(v) >> 4) & 0x0Fu))
-#define IOTDATA_NODE_STATUS_IMAGE_STATE_OF(v)          ((uint8_t)((uint8_t)(v) & 0x0Fu))
+#define IOTDATA_NODE_STATUS_IMAGE_PACK(slot, state)   ((uint8_t)((((uint8_t)(slot) & 0x0Fu) << 4) | ((uint8_t)(state) & 0x0Fu)))
+#define IOTDATA_NODE_STATUS_IMAGE_SLOT_OF(v)          ((uint8_t)(((uint8_t)(v) >> 4) & 0x0Fu))
+#define IOTDATA_NODE_STATUS_IMAGE_STATE_OF(v)         ((uint8_t)((uint8_t)(v) & 0x0Fu))
 
 /* --- 0x40..0x7F  the mesh ---------------------------------------------------------------------
    Was the MANAGE STATUS response. As status keys these compose with the node's own, so one STATUS
    TLV can carry both and a plain sensor simply omits the range. Counters are since boot. */
 
-#define IOTDATA_NODE_STATUS_MESH_STATE                 0x40 /* u8, IOTDATA_NODE_STATUS_MESH_STATE_*            */
-#define IOTDATA_NODE_STATUS_MESH_PARENT                0x41 /* u16 station, valid iff state == JOINED          */
-#define IOTDATA_NODE_STATUS_MESH_COST                  0x42 /* u8 hops to the gateway (parent cost + 1)        */
-#define IOTDATA_NODE_STATUS_MESH_GENERATION            0x43 /* u16 beacon generation of the tree round we're in*/
-#define IOTDATA_NODE_STATUS_MESH_PARENT_RSSI_DBM       0x44 /* i8 dBm, last heard from the parent              */
-#define IOTDATA_NODE_STATUS_MESH_ACCEPTING             0x45 /* u8 bool, we advertise as a usable parent        */
-#define IOTDATA_NODE_STATUS_MESH_BEACON_RX             0x46 /* u32 beacons heard                               */
-#define IOTDATA_NODE_STATUS_MESH_BEACON_TX             0x47 /* u32 beacons sent                                */
-#define IOTDATA_NODE_STATUS_MESH_PEER_NEW              0x48 /* u32 neighbours discovered                       */
-#define IOTDATA_NODE_STATUS_MESH_REPARENT              0x49 /* u32 parent changes (better route found)         */
-#define IOTDATA_NODE_STATUS_MESH_FAILOVER              0x4A /* u32 parent changes forced by loss               */
-#define IOTDATA_NODE_STATUS_MESH_ORPHAN                0x4B /* u32 times left with no usable parent            */
-#define IOTDATA_NODE_STATUS_MESH_RERR_RX               0x4C /* u32 route errors received                       */
-#define IOTDATA_NODE_STATUS_MESH_RERR_TX               0x4D /* u32 route errors sent                           */
-#define IOTDATA_NODE_STATUS_MESH_FORWARDS              0x4E /* u32 frames relayed on behalf of others          */
-#define IOTDATA_NODE_STATUS_MESH_DUPLICATES            0x4F /* u32 frames dropped as already seen              */
-#define IOTDATA_NODE_STATUS_MESH_PEERS_COUNT           0x50 /* u8 rows in the whole table                      */
-#define IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY           0x51 /* one row, repeated -- see below                  */
+#define IOTDATA_NODE_STATUS_MESH_STATE                0x40 /* u8, IOTDATA_NODE_STATUS_MESH_STATE_*            */
+#define IOTDATA_NODE_STATUS_MESH_PARENT               0x41 /* u16 station, valid iff state == JOINED          */
+#define IOTDATA_NODE_STATUS_MESH_COST                 0x42 /* u8 hops to the gateway (parent cost + 1)        */
+#define IOTDATA_NODE_STATUS_MESH_GENERATION           0x43 /* u16 beacon generation of the tree round we're in*/
+#define IOTDATA_NODE_STATUS_MESH_PARENT_RSSI_DBM      0x44 /* i8 dBm, last heard from the parent              */
+#define IOTDATA_NODE_STATUS_MESH_ACCEPTING            0x45 /* u8 bool, we advertise as a usable parent        */
+#define IOTDATA_NODE_STATUS_MESH_BEACON_RX            0x46 /* u32 beacons heard                               */
+#define IOTDATA_NODE_STATUS_MESH_BEACON_TX            0x47 /* u32 beacons sent                                */
+#define IOTDATA_NODE_STATUS_MESH_PEER_NEW             0x48 /* u32 neighbours discovered                       */
+#define IOTDATA_NODE_STATUS_MESH_REPARENT             0x49 /* u32 parent changes (better route found)         */
+#define IOTDATA_NODE_STATUS_MESH_FAILOVER             0x4A /* u32 parent changes forced by loss               */
+#define IOTDATA_NODE_STATUS_MESH_ORPHAN               0x4B /* u32 times left with no usable parent            */
+#define IOTDATA_NODE_STATUS_MESH_RERR_RX              0x4C /* u32 route errors received                       */
+#define IOTDATA_NODE_STATUS_MESH_RERR_TX              0x4D /* u32 route errors sent                           */
+#define IOTDATA_NODE_STATUS_MESH_FORWARDS             0x4E /* u32 frames relayed on behalf of others          */
+#define IOTDATA_NODE_STATUS_MESH_DUPLICATES           0x4F /* u32 frames dropped as already seen              */
+#define IOTDATA_NODE_STATUS_MESH_PEERS_COUNT          0x50 /* u8 rows in the whole table                      */
+#define IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY          0x51 /* one row, repeated -- see below                  */
 
 /* Mesh join state (STATUS_MESH_STATE). */
-#define IOTDATA_NODE_STATUS_MESH_STATE_DETACHED        0x00 /* no parent, not looking yet                      */
-#define IOTDATA_NODE_STATUS_MESH_STATE_SEARCHING       0x01 /* listening for a beacon to join                  */
-#define IOTDATA_NODE_STATUS_MESH_STATE_JOINED          0x02 /* have a parent and a cost                        */
-#define IOTDATA_NODE_STATUS_MESH_STATE_ORPHANED        0x03 /* had a parent, lost it, searching again          */
-#define IOTDATA_NODE_STATUS_MESH_STATE_GATEWAY         0x04 /* we ARE the root; cost 0                         */
+#define IOTDATA_NODE_STATUS_MESH_STATE_DETACHED       0x00 /* no parent, not looking yet                      */
+#define IOTDATA_NODE_STATUS_MESH_STATE_SEARCHING      0x01 /* listening for a beacon to join                  */
+#define IOTDATA_NODE_STATUS_MESH_STATE_JOINED         0x02 /* have a parent and a cost                        */
+#define IOTDATA_NODE_STATUS_MESH_STATE_ORPHANED       0x03 /* had a parent, lost it, searching again          */
+#define IOTDATA_NODE_STATUS_MESH_STATE_GATEWAY        0x04 /* we ARE the root; cost 0                         */
 
 /*
  * The mesh group's SHAPE, the scope predicate and the encoder are not here: they are how a report
@@ -761,22 +835,22 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 /* STATIONS entry, 12 bytes: who this node can hear.
  *   [0:1] u16 station   [2] u8 kind (STATIONS_KIND_*)   [3] u8 variant   [4] i8 rssi dBm
  *   [5:7] u24 age seconds since last heard, saturating  [8:11] u32 frames received         */
-#define IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY_SIZE        12
-#define IOTDATA_NODE_STATUS_STATIONS_KIND_UNKNOWN      0x00
-#define IOTDATA_NODE_STATUS_STATIONS_KIND_GATEWAY      0x01
-#define IOTDATA_NODE_STATUS_STATIONS_KIND_RELAY        0x02
-#define IOTDATA_NODE_STATUS_STATIONS_KIND_SENSOR       0x03
+#define IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY_SIZE     12
+#define IOTDATA_NODE_STATUS_STATIONS_KIND_UNKNOWN     0x00
+#define IOTDATA_NODE_STATUS_STATIONS_KIND_GATEWAY     0x01
+#define IOTDATA_NODE_STATUS_STATIONS_KIND_RELAY       0x02
+#define IOTDATA_NODE_STATUS_STATIONS_KIND_SENSOR      0x03
 
 /* FILTERS entry, 4 bytes: who this node is refusing, and why.
  *   [0:1] u16 station   [2] u8 action (MESH_FILTERS_BLOCK/ALLOW)   [3] u8 source (SCOPE_MANUAL/AUTO) */
-#define IOTDATA_NODE_STATUS_FILTERS_ENTRY_SIZE         4
+#define IOTDATA_NODE_STATUS_FILTERS_ENTRY_SIZE        4
 
 /* MESH_PEERS entry, 12 bytes: who this node could route through.
  *   [0:1] u16 station   [2:3] u16 gateway   [4] u8 cost   [5:6] u16 generation
  *   [7] i8 rssi dBm     [8:10] u24 age seconds, saturating   [11] u8 flags (MESH_PEERS_FLAG_*) */
-#define IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY_SIZE      12
-#define IOTDATA_NODE_STATUS_MESH_PEERS_FLAG_ACCEPTING  0x01 /* advertises itself as a usable parent  */
-#define IOTDATA_NODE_STATUS_MESH_PEERS_FLAG_PARENT     0x02 /* the one we are currently routing via  */
+#define IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY_SIZE     12
+#define IOTDATA_NODE_STATUS_MESH_PEERS_FLAG_ACCEPTING 0x01 /* advertises itself as a usable parent  */
+#define IOTDATA_NODE_STATUS_MESH_PEERS_FLAG_PARENT    0x02 /* the one we are currently routing via  */
 
 /* THERE IS NO CONTENT ENTRY ANY MORE, and with it went the four STATE aliases and the PERSISTENT
    flag alias this header used to keep: the vocabularies were always CONTENT's own
@@ -784,7 +858,7 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
    about an object belongs to the type that owns objects. STATUS now carries the VOLUME group above
    and names no object at all (NOTES_CONTENT §15). */
 
-#define IOTDATA_NODE_STATUS_ENTRY_MAX                  12 /* the widest entry above: a builder's scratch */
+#define IOTDATA_NODE_STATUS_ENTRY_MAX                 12 /* the widest entry above: a builder's scratch */
 
 /*
  * What a table IS, stated rather than derived.
@@ -877,15 +951,15 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
 }
 
 /* Reset reasons (STATUS_REASON). A node maps its platform's reason onto these. */
-#define IOTDATA_NODE_REASON_UNKNOWN       0x00
-#define IOTDATA_NODE_REASON_POWER_ON      0x01
-#define IOTDATA_NODE_REASON_SOFTWARE      0x02
-#define IOTDATA_NODE_REASON_WATCHDOG      0x03
-#define IOTDATA_NODE_REASON_BROWNOUT      0x04
-#define IOTDATA_NODE_REASON_PANIC         0x05
-#define IOTDATA_NODE_REASON_DEEPSLEEP     0x06
-#define IOTDATA_NODE_REASON_EXTERNAL      0x07
-#define IOTDATA_NODE_REASON_OTA           0x08
+#define IOTDATA_NODE_REASON_UNKNOWN          0x00
+#define IOTDATA_NODE_REASON_POWER_ON         0x01
+#define IOTDATA_NODE_REASON_SOFTWARE         0x02
+#define IOTDATA_NODE_REASON_WATCHDOG         0x03
+#define IOTDATA_NODE_REASON_BROWNOUT         0x04
+#define IOTDATA_NODE_REASON_PANIC            0x05
+#define IOTDATA_NODE_REASON_DEEPSLEEP        0x06
+#define IOTDATA_NODE_REASON_EXTERNAL         0x07
+#define IOTDATA_NODE_REASON_OTA              0x08
 
 /* -------------------------------------------------------------------------
  * CONFIG keys (0x05) -- the system half is RESERVED and EMPTY
@@ -939,9 +1013,9 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * it just told a manager.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_SETTINGS_STATION     0x00 /* u16. MUST persist: this is commissioning.        */
-#define IOTDATA_NODE_SETTINGS_REPORT      0x01 /* repeated, one per subject -- see below           */
-#define IOTDATA_NODE_SETTINGS_TOTAL       0x02 /* u8 completeness marker -- see below              */
+#define IOTDATA_NODE_SETTINGS_STATION        0x00 /* u16. MUST persist: this is commissioning.        */
+#define IOTDATA_NODE_SETTINGS_REPORT         0x01 /* repeated, one per subject -- see below           */
+#define IOTDATA_NODE_SETTINGS_TOTAL          0x02 /* u8 completeness marker -- see below              */
 
 /*
  * A REPORT entry is ONE SUBJECT AND ITS RULES, and a rule is a complete statement rather than a
@@ -1006,8 +1080,8 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
    trigger is followed by a pad byte to align the first u16 -- and conflating the two is a mistake
    that parses by luck for a single rule and then misreads every list of two. The wire number is
    the one that belongs in a protocol header; sizeof() is the other one and says so itself. */
-#define IOTDATA_NODE_SETTINGS_RULE_SIZE   7 /* a rule, except NONE, which is 1 */
-#define IOTDATA_NODE_SETTINGS_REPORT_HEAD 1 /* the subject byte, before the rules */
+#define IOTDATA_NODE_SETTINGS_RULE_SIZE      7 /* a rule, except NONE, which is 1 */
+#define IOTDATA_NODE_SETTINGS_REPORT_HEAD    1 /* the subject byte, before the rules */
 
 /* -------------------------------------------------------------------------
  * THE UNITS OF A RULE, and the decision about where they live (E3).
@@ -1052,12 +1126,12 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
    are 0x00..0x7F to grow into and 0x80 up for the implementer, which never fills. A subject that
    reports at startup AND on a period is two rules, and says more that way, because the two can
    carry different scopes. */
-#define IOTDATA_NODE_TRIGGER_NONE         0x00 /* no rule here. On the wire, a one-byte rule.      */
-#define IOTDATA_NODE_TRIGGER_AT_STARTUP   0x01 /* once, at boot; `period` unused                   */
-#define IOTDATA_NODE_TRIGGER_ON_PERIOD    0x02 /* on a cadence; `period` says how often            */
-#define IOTDATA_NODE_TRIGGER_ON_CHANGE    0x03 /* a value that was X is now Y; `period` is a floor */
-#define IOTDATA_NODE_TRIGGER_ON_EVENT     0x04 /* something happened; `specific` says which        */
-#define IOTDATA_NODE_TRIGGER_PROPRIETARY  0x80 /* 0x80 and up is the implementer's                 */
+#define IOTDATA_NODE_TRIGGER_NONE            0x00 /* no rule here. On the wire, a one-byte rule.      */
+#define IOTDATA_NODE_TRIGGER_AT_STARTUP      0x01 /* once, at boot; `period` unused                   */
+#define IOTDATA_NODE_TRIGGER_ON_PERIOD       0x02 /* on a cadence; `period` says how often            */
+#define IOTDATA_NODE_TRIGGER_ON_CHANGE       0x03 /* a value that was X is now Y; `period` is a floor */
+#define IOTDATA_NODE_TRIGGER_ON_EVENT        0x04 /* something happened; `specific` says which        */
+#define IOTDATA_NODE_TRIGGER_PROPRIETARY     0x80 /* 0x80 and up is the implementer's                 */
 
 /* =======================================================================================
  * THE TWO TABLES, which are here because this is where the vocabularies are DEFINED.
@@ -1103,7 +1177,50 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * CONTROL on-change is exactly right. What a subject needs is a NOTIFIER, not permission.
  *
  * ---------------------------------------------------------------------------------------
- * TABLE 2: PER SUBJECT -- the scope and specific vocabularies, and what is seeded
+ * TABLE 2a: THE SUMMARY -- one line per subject, and nothing else
+ *
+ * READ THIS ONE FIRST. TABLE 2b below says WHY each cell is what it is, which is most of what a
+ * reader of this header needs and none of what a reader WRITING a request needs. This is the
+ * latter: the shape, per subject, with no argument attached.
+ *
+ * THE ONE RULE THE WHOLE TABLE IS AN APPLICATION OF: every subject has an ADDRESSING UNIT -- the
+ * thing one element of a selection names -- and a REQUEST's selection is a LIST of those units at
+ * that unit's own width. A subject that also has a coarser SCOPE puts it first. That is why the
+ * mechanism is not "kvr only": kvr subjects address by KEY and so their unit is one byte, CONFIG
+ * addresses by ROW ID and so its unit is two, CONTENT by OBJECT ID and so its unit is three.
+ *
+ * AND A RULE'S `scope` HOLDS ONE OR THE OTHER, NEVER BOTH: a KEY WINDOW for a subject whose scope
+ * has no other meaning, or that subject's own coarse scope. It is a fixed u16 and cannot hold a
+ * list, so a subject with a scope of its own narrows a RULE by the scope alone and takes its
+ * elements only in a REQUEST. See THE COARSEST SELECTOR after TABLE 2b.
+ *
+ *   subject      unit         a RULE's `scope' is        `specific' is       a REQUEST reads
+ *   -----------  -----------  -------------------------  ------------------  ------------------
+ *   RECEIVE      key, u8      the WINDOW LENGTH, SECS    accepted KINDS      [key]*
+ *   0x00                      (not a selector; the rule never fires at all)
+ *   VERSION      key, u8      a KEY WINDOW               --                  [key]*
+ *   VARIANT      key, u8      a KEY WINDOW               --                  [key]*
+ *   CONTROL      key, u8      a KEY WINDOW               --                  [key]*
+ *   STATUS       key, u8      a GROUP mask               PERSIST             [scope][key]*
+ *   CONFIG       row id, u16  ALL | WRITTEN              --                  [scope][id:u16]*
+ *   DIAGNOSTICS  --           a SEVERITY FLOOR [tbd]     a CATEGORY [tbd]    -- (see below)
+ *   CONTENT      object, u24  manifests | items          a KIND              [scope][id:u24]*
+ *   DISCRIM.     --           n/a -- not reportable      n/a                 n/a
+ *   SETTINGS     key, u8      a KEY WINDOW               --                  [key]*
+ *   0x20..0x3E   the implementer's, in whichever of these shapes suits the subject
+ *
+ * A KEY WINDOW is [base:u8][mask:u8]: bit N of the low byte is key `base + N`, and a mask of 0 is
+ * every key. An EMPTY selection is every element -- except VARIANT's, which is ENTRY alone, and
+ * which is the one documented exception in the whole table.
+ *
+ * DIAGNOSTICS TAKES NO SELECTION and is not an omission: its two keys are TYPE and DATA, and TYPE
+ * is the HEADER that says what the DATA is. They are a framing pair rather than independent parts,
+ * so narrowing to one of them yields records with no statement of what they are, or a statement
+ * over nothing. What DIAGNOSTICS wants to narrow by is the severity floor and the category, and
+ * both are still [NOT DEFINED YET].
+ *
+ * ---------------------------------------------------------------------------------------
+ * TABLE 2b: PER SUBJECT -- the scope and specific vocabularies, what is seeded, and WHY
  *
  * `seeded` is what iotdata_node_settings_defaults() installs. Anything not seeded can still be set
  * by a manager; the column says what a node does out of the box, not what it permits.
@@ -1111,44 +1228,98 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *   subject      scope                        specific                    seeded
  *   -----------  ---------------------------  --------------------------  ----------------------
  *   RECEIVE      the WINDOW LENGTH, SECONDS   the ACCEPTED CONTENT KINDS: on-period:360m/5
- *   0x00         -- a MAGNITUDE, not a mask,  a bitmask over             (and the report REFUSES:
- *                and the one scope that is    IOTDATA_CONTENT_KIND_*,    no builder anywhere --
- *                not a selector               0 meaning "anything".      H1)
- *                                             SENT, RECEIVED AND STORED
- *                                             since 2026-11-25; nothing
- *                                             ACTS on it yet, which is
+ *   0x00         -- a MAGNITUDE, not a mask,  a bitmask over              (and the RULE NEVER FIRES:
+ *                and the one scope that is    IOTDATA_CONTENT_KIND_*,     a window SPECIFICATION is
+ *                not a selector. So it does   0 meaning "anything".       not a request to report)
+ *                NOT project to a key list,   SENT, RECEIVED AND STORED
+ *                and RECEIVE's rule is not a  since 2026-11-25; nothing
+ *                report rule at all.          ACTS on it yet, which is
  *                                             the transfer's work.
- *                                             It was specified as a mask
- *                                             over TLV TYPES and is not:
- *                                             the finest a type mask can
- *                                             say about content is
- *                                             "CONTENT, or not", and a
- *                                             firmware image and a
- *                                             thumbnail are both CONTENT.
- *                                             The whole point of
- *                                             narrowing a window is
- *                                             "firmware six-hourly,
- *                                             thumbnails every window",
- *                                             which is two rules with
- *                                             two masks and needs a KIND.
+ *                A REQUEST still takes a key  It was specified as a mask
+ *                LIST like any kvr subject,   over TLV TYPES and is not:
+ *                and is answered since        the finest a type mask can
+ *                2026-11-26 -- H1, CLOSED,    say about content is
+ *                and it took BOTH halves: a   "CONTENT, or not", and a
+ *                builder, and the scheduler   firmware image and a
+ *                skipping the rule. A builder thumbnail are both CONTENT.
+ *                ALONE turned every node's    The whole point of
+ *                window into a six-hourly     narrowing a window is
+ *                report that also took the    "firmware six-hourly,
+ *                one frame a tick STATUS      thumbnails every window",
+ *                wanted, which is why it sat  which is two rules with
+ *                open for a generation.       two masks and needs a KIND.
  *                                             The TLV-type mask keeps its
  *                                             own RECEIVE key and stays
  *                                             an announcement-time
  *                                             statement.
- *   VERSION      -- none defined              -- none defined             at-startup
- *   0x01         (an identity has no parts)
- *   VARIANT      VARIANT_WANT_ENTRY |         -- none defined             at-startup
- *   0x02         VARIANT_WANT_NAMES
- *   CONTROL      -- none defined              -- none defined             (nothing)
- *   0x03         (an inventory has no parts)  (see TABLE 1 on hot-plug)
+ *   VERSION      A KEY WINDOW:                -- none defined             at-startup
+ *   0x01         [base:u8][mask:u8], so       (the notifier a change rule
+ *                0x0008 is "just the          would need does not exist:
+ *                serial" and 0 is all six.    an identity changes at an
+ *                SINCE 2026-11-26, and the    OTA and nothing tells the
+ *                row used to read "none       scheduler)
+ *                defined (an identity has
+ *                no parts)", which was
+ *                wrong twice over: an
+ *                identity has SIX parts,
+ *                and this header's own
+ *                CONTROL section already
+ *                promised "[ VERSION ]
+ *                [ SERIAL ]" while nothing
+ *                could send or read it.
+ *   VARIANT      A KEY WINDOW, whose          -- none defined             at-startup
+ *   0x02         mask at base 0 is what
+ *                WANT_ENTRY and _WANT_NAMES
+ *                have always been (`1u <<
+ *                KEY`), so those macros
+ *                stay literally true. OWED:
+ *                the WIRE selection is
+ *                still read as that mask
+ *                rather than as a key LIST,
+ *                so `request(VARIANT,
+ *                NAMES)' -- which this
+ *                header documents two
+ *                sections up -- travels as
+ *                key 0x01 and is read as
+ *                WANT_ENTRY, answering with
+ *                the wrong one of the two.
+ *                Nothing sends a VARIANT
+ *                selection yet, so it is
+ *                latent; it is VARIANT's
+ *                own walk step to close.
+ *   CONTROL      A KEY WINDOW:                -- none defined             (nothing)
+ *   0x03         REQUEST is what you may      (see TABLE 1 on hot-plug)
+ *                ASK this node for and
+ *                CONTROL is what you may
+ *                TELL it to do. SINCE
+ *                2026-11-26; the row read
+ *                "none defined (an
+ *                inventory has no parts)",
+ *                wrong the same way
+ *                VERSION's was -- it has
+ *                exactly two, gathered from
+ *                different places, and a
+ *                manager that wants one
+ *                does not want the other.
  *   STATUS       STATUS_SCOPE_* bitmask:      STATUS_SPECIFIC_PERSIST:    on-period:360m,
  *   0x04         NODE|MESH|PEERS|FILTERS|     the persistence health      on-change:1m
  *                MESH_PEERS|CONTENT           crossed a level. A STATUS   /NODE/PERSIST
  *                                             on-change rule MUST name
- *                                             a fact: a status changes
- *                                             continuously and a rule
- *                                             on all of it is a cadence
- *                                             with extra steps.
+ *                THE ONE SUBJECT WITH BOTH    a fact: a status changes
+ *                a scope and keys, because    continuously and a rule
+ *                six GROUPS are a coarser     on all of it is a cadence
+ *                unit than forty KEYS. So a   with extra steps.
+ *                REQUEST reads
+ *                `[scope][key]*', reading
+ *                the keys from sel + 1,
+ *                while a RULE narrows by
+ *                the scope ALONE -- the
+ *                coarsest-selector rule
+ *                stated below. The keys are
+ *                SINCE 2026-11-26; the
+ *                scope is unchanged, and a
+ *                scope-only request behaves
+ *                exactly as it always did.
  *   CONFIG       CONFIG_SCOPE_ALL |           -- none defined             on-change:0m/WRITTEN
  *   0x05         CONFIG_SCOPE_WRITTEN         (a row id would be a        (the rows that moved,
  *                                             natural one)                not the whole table)
@@ -1168,8 +1339,14 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *                                             that as the transfer's work.
  *   DISCRIM.     n/a -- not reportable        n/a                         n/a
  *   0x08
- *   SETTINGS     STATION | REPORT (the        -- none defined             on-change:0m
- *   0x09         selection a read may name)
+ *   SETTINGS     A KEY WINDOW, whose          -- none defined             on-change:0m
+ *   0x09         mask at base 0 is what
+ *                "STATION | REPORT" always
+ *                described. The WIRE
+ *                selection has been a key
+ *                LIST since it was written,
+ *                and is what the general
+ *                rule was generalised FROM.
  *
  *   0x20..0x3E   the implementer's            the implementer's           n/a
  *   vendor       -- and this is what the two escape hatches are FOR. A vendor subject gets a
@@ -1179,8 +1356,26 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *
  * FOUR VOCABULARIES ARE NOT DEFINED YET and are marked so rather than left blank, because an
  * undefined vocabulary and an empty one are different: a subject with no scope is one where the
- * question does not arise (an identity has no parts), and a subject marked NOT DEFINED YET is one
- * where it does and nobody has answered it.
+ * question does not arise (an inventory of actions has no parts), and a subject marked NOT DEFINED
+ * YET is one where it does and nobody has answered it.
+ *
+ * AND A SCOPE THAT IS A KEY WINDOW IS NOT A SEPARATE VOCABULARY, which is the 2026-11-26 change:
+ * where a kvr subject's parts ARE its keys, the key table is the vocabulary and the window needs
+ * nothing registered here. VERSION, VARIANT and SETTINGS are all that shape.
+ *
+ * THE COARSEST SELECTOR -- THE RULE THAT DECIDES WHICH: A RULE NARROWS BY THE SUBJECT'S COARSEST
+ * SELECTOR. Where a subject
+ * owns a unit coarser than a key -- STATUS's groups, CONFIG's ALL/WRITTEN, CONTENT's
+ * manifests-or-items, RECEIVE's window length -- THAT is what its `scope` holds, and keys are a
+ * REQUEST-only narrowing for it (`[scope][key]*`, reading the keys from sel + 1). Where the subject
+ * has no coarser unit, the keys are all there is to narrow by and `scope` is the window.
+ *
+ * This is not a limitation dressed as a principle, and the reason is worth stating: rule-level key
+ * narrowing matters LEAST exactly where it is unavailable. The subjects with a coarser unit are the
+ * BIG ones, and the coarse unit is the right granularity for an unprompted recurring report --
+ * "the node group every six hours" is a sentence somebody means, while "supply_mv and heap_free
+ * every six hours" is shaving a frame that was already small. The subjects without one are small
+ * enough that one window covers them whole.
  * ======================================================================================= */
 
 static inline const char *iotdata_node_trigger_str(const uint8_t trigger) {
@@ -1392,17 +1587,25 @@ static inline const char *iotdata_node_tlv_name(const uint8_t type) {
     }
 }
 
+/* THE ONE SPELLING RULE, for every name this header resolves: case does not matter and '-' and '_'
+   are the same character. It was written out inside iotdata_node_tlv_from_name() and is now shared,
+   because a KEY name has to be matched exactly as forgivingly as a TYPE name -- a console types
+   `vers node-peers` and a JSON request writes `node_peers`, and neither is a different question. */
+static inline bool _iotdata_node_name_same(const char *a, const char *b) {
+    if (a == NULL || b == NULL)
+        return false;
+    while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
+        a++, b++;
+    return *a == '\0' && *b == '\0';
+}
+
 static inline int iotdata_node_tlv_from_name(const char *const want) {
     if (want == NULL)
         return -1;
     for (uint8_t t = 0; t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++) {
-        const char *const n = iotdata_node_tlv_name(t);
-        if (n == NULL || !iotdata_node_tlv_is_reportable(t))
+        if (!iotdata_node_tlv_is_reportable(t))
             continue;
-        const char *a = n, *b = want;
-        while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
-            a++, b++;
-        if (*a == '\0' && *b == '\0')
+        if (_iotdata_node_name_same(iotdata_node_tlv_name(t), want))
             return (int)t;
     }
     return -1;
@@ -1457,6 +1660,161 @@ static inline const char *iotdata_node_tlv_key_name(const uint8_t type, const ui
 static inline uint8_t iotdata_node_tlv_key_width(const uint8_t type, const uint8_t key) {
     const iotdata_node_keydef_t *const d = __iotdata_node_tlv_keydef(type, key);
     return (d != NULL) ? d->width : IOTDATA_NODE_WIDTH_VARIABLE;
+}
+
+/* -------------------------------------------------------------------------
+ * A SELECTION IS A LIST OF KEYS, and the KEY TABLE ABOVE IS ITS VOCABULARY (decided 2026-11-26)
+ *
+ * Every kvr-encoded subject answers the same question -- "which of your keys do you want?" -- and
+ * until now only SETTINGS could be asked it. VERSION could not, which made "tell me just your
+ * serial" unsayable in the one place this header already says it should be sayable (see CONTROL
+ * keys: "Now it is [ VERSION ][ SERIAL ]").
+ *
+ * SO THE SELECTION BYTES ARE KEY NUMBERS, straight out of the table above, and an EMPTY selection
+ * is every key. That is SETTINGS' shape, made general, and it needs no new vocabulary anywhere: a
+ * subject that gains keys gains the words to select them in the same edit.
+ *
+ * WHY A LIST AND NOT A MASK, which was the other candidate: STATUS has forty keys and the mesh
+ * group alone starts at 0x40, so a mask cannot address them at all -- and a selection that works
+ * for the small subjects and not the large one is a second mechanism waiting to be written. A list
+ * costs one byte per key asked for and scales to every subject the protocol has.
+ *
+ * A SUBJECT WITH A SCOPE OF ITS OWN KEEPS IT AT sel[0] and its keys follow -- `[scope][key]*`, the
+ * shape CONTENT's `[scope][id:u24]*` already has -- so such a subject reads the keys from
+ * `sel + 1, sellen - 1`. Which subjects those are is TABLE 2a in this header, and the two kinds are
+ * worth telling apart: a SCOPE is a part of the subject the subject itself names (STATUS's groups,
+ * CONTENT's manifests-or-items), while a KEY is one field of the answer. STATUS has both because
+ * forty keys need a coarser unit; VERSION has six and needs none.
+ *
+ * AND A RULE CARRIES A KEY WINDOW, because a rule's `scope` is a fixed u16 and cannot hold a list
+ * -- so the window-to-list projection lives in the scheduler, where a rule becomes a request. The
+ * window is [base:u8][mask:u8]: bit N of the low byte is key `base + N`, so a base of 0 makes bit
+ * N key N, which is the convention VARIANT's WANT_ENTRY / WANT_NAMES were already written in
+ * (`1u << IOTDATA_NODE_VARIANT_ENTRY`) and which stays literally true.
+ *
+ * THE BASE IS WHAT MAKES IT GENERAL, and a bare mask is what made it not. Keys are halved
+ * system/proprietary at bit 7, so a mask anchored at key 0 reaches keys 0..15 and no further --
+ * which is every key of VERSION, VARIANT and SETTINGS, and NOT ONE KEY of CONFIG, whose system
+ * half is reserved and empty so that a device's own rows live at 0x80..0xFF. It also misses
+ * STATUS's mesh keys at 0x40 and any vendor subject that numbered its keys where this header tells
+ * it to. A mechanism that serves the three small subjects and none of the escape hatches is not a
+ * general mechanism, and the vendor row of TABLE 2a promises one.
+ *
+ * WHAT IT CANNOT SAY, said plainly: two keys more than seven apart. That is a dimensioning limit
+ * of a fixed record, not a property of the protocol -- the REQUEST axis carries an unbounded list
+ * and is where such a question belongs. A rule that needs two windows is two rules.
+ * ----------------------------------------------------------------------- */
+
+/* HOW LONG A KEY LIST A RULE CAN PRODUCE -- eight, because a rule names keys as a WINDOW: one byte
+   of base and one byte of mask (iotdata_node_select_from_key_window). A selection arriving as a
+   REQUEST is bounded by the frame instead and has its own, LARGER bound where the builder lives
+   (IOTDATA_NODE_CONTROL_KEYS_MAX) -- the two must not be the same constant, because a request has
+   to be able to say by hand more than a rule can say by window. */
+#define IOTDATA_NODE_SELECT_KEYS_MAX 8
+
+/* The key a NAME means, within one type's vocabulary, or -1 for a word that is not one of its
+   keys. The spelling rule is _iotdata_node_name_same()'s, shared with the type names. */
+static inline int iotdata_node_tlv_key_from_name(const uint8_t type, const char *const want) {
+    size_t n = 0;
+    const iotdata_node_keydef_t *const tbl = iotdata_node_tlv_keys(type, &n);
+    if (tbl == NULL || want == NULL || *want == '\0')
+        return -1;
+    for (size_t i = 0; i < n; i++)
+        if (_iotdata_node_name_same(tbl[i].name, want))
+            return (int)tbl[i].key;
+    return -1;
+}
+
+/* DOES THIS SELECTION ADMIT THIS KEY? The one question an encoder asks, and the reason the answer
+   for an EMPTY selection is YES: no selection means everything, so a builder that is not answering
+   a qualified request is written exactly as it was before there were any. */
+static inline bool iotdata_node_select_has_key(const uint8_t *const sel, const size_t sellen, const uint8_t key) {
+    if (sel == NULL || sellen == 0u)
+        return true;
+    for (size_t i = 0; i < sellen; i++)
+        if (sel[i] == key)
+            return true;
+    return false;
+}
+
+/* DOES THIS SELECTION ADMIT THIS 16-BIT ID? The same question as above for a subject whose
+   addressing unit is WIDER THAN A KEY -- which is what makes the mechanism general rather than
+   kvr-only (2026-11-26).
+ *
+ * A SELECTION IS A LIST OF THE SUBJECT'S OWN ADDRESSING UNITS, and only the WIDTH differs: a kvr
+   subject's unit is a KEY and is one byte, CONFIG's is a ROW ID and is twelve bits in two bytes,
+   CONTENT's is an OBJECT ID and is three. CONFIG is not kvr at all -- its rows are
+   [id:12][type:4][value] -- and it still takes a selection, because the unit is what a selection
+   names and "kvr" was never the requirement.
+ *
+ * BIG-ENDIAN PAIRS, as every multi-byte value on this wire is, and an ODD LENGTH ADMITS EVERYTHING
+   rather than guessing at the last byte: a truncated id is not a short id, and answering a
+   half-read question would be worse than answering the unqualified one. */
+static inline bool iotdata_node_select_has_id16(const uint8_t *const sel, const size_t sellen, const uint16_t id) {
+    if (sel == NULL || sellen < 2u || (sellen % 2u) != 0u)
+        return true;
+    for (size_t i = 0; i + 1u < sellen; i += 2u)
+        if ((uint16_t)(((uint16_t)sel[i] << 8) | sel[i + 1u]) == id)
+            return true;
+    return false;
+}
+
+/* WAS ANYTHING ASKED FOR AT ALL -- which is not the same question as "is this key in it", and the
+   difference is what lets a builder tell a REFUSAL from an EMPTY ANSWER: a selection naming only
+   keys this node does not carry is a request that was understood and has nothing to say, while an
+   empty selection asking for everything and getting nothing is a node with nothing. */
+static inline bool iotdata_node_select_is_qualified(const uint8_t *const sel, const size_t sellen) {
+    return sel != NULL && sellen > 0u;
+}
+
+/* A RULE'S SCOPE AS A SELECTION, for a subject whose parts ARE its keys: a KEY WINDOW, which is
+ * [base:u8][mask:u8] big-endian -- bit N of the LOW byte is key `base + N`.
+ *
+ * A MASK ALONE WAS WRONG, AND NOT FOR BEING A MASK, which is the second answer of the same day.
+ * Keys are halved system/proprietary AT BIT 7 everywhere in this protocol, so a mask ANCHORED AT
+ * KEY 0 reaches 0x00..0x0F and that is the wrong sixteen: CONFIG's system half is RESERVED AND
+ * EMPTY, so a device's own rows are 0x80..0xFF and a zero-anchored mask names NOT ONE OF THEM;
+ * STATUS's mesh keys start at 0x40; and a VENDOR subject -- which TABLE 2a promises this whole
+ * mechanism with `nothing to register in this header' -- numbers its keys from 0x80 if it follows
+ * the convention this header states. A BASE fixes every one of those for one byte, and the byte
+ * was already in the field and dead.
+ *
+ * WHICH ORDER, AND IT IS NOT A PREFERENCE: base HIGH, mask LOW. That is the only orientation under
+ * which every value expressible before this change still means what it meant -- scope 0x0008 is
+ * still `just the serial', which is what the VERSION row has said since it was written -- because
+ * a base of 0 with a low-byte mask IS the old encoding, restricted to keys 0..7. The only values
+ * whose reading changes are 0x0100..0xFFFF, the old bits 8..15, which named keys 8..15, which no
+ * subject in this protocol has. So nothing in the field and nothing in the tree is reinterpreted.
+ *
+ * A MASK OF ZERO IS EVERY KEY and writes nothing, which the seam reads as the unqualified request.
+ * It needs NO BIAS AND NO SENTINEL, which is the whole reason this shape wins over packing two key
+ * numbers into the same two bytes: a rule selecting no keys at all would emit an empty report,
+ * which is not a thing anybody means, so the encoding's own degenerate case is free to be the
+ * useful one. (`[base][0]` with a non-zero base says `everything' redundantly. It is a likely typo
+ * and is NOT refused here: refusing it needs the per-subject fact that this field is a key window
+ * at all, which lives with the scheduler's projection and not in the settings validator.)
+ *
+ * IT NAMES AT MOST EIGHT KEYS, FROM ONE WINDOW, and that is a dimensioning limit said as one. A
+ * rule is a fixed seven-byte record and two of those bytes are this. A question that straddles two
+ * windows is two rules, or a REQUEST -- whose selection is a list bounded only by the frame, and
+ * which is where the `everything except one key' questions actually get asked.
+ *
+ * Returns how many bytes were written, and writes NONE AT ALL if they would not all fit or if the
+ * window runs off the end of the key space -- a TRUNCATED selection is a different question from
+ * the one that was asked, and asking a smaller one quietly is how a report comes back short for a
+ * reason nobody can see. */
+static inline uint8_t iotdata_node_select_from_key_window(const uint16_t window, uint8_t *const out, const uint8_t outmax) {
+    const uint8_t base = (uint8_t)(window >> 8), mask = (uint8_t)window;
+    if (out == NULL || mask == 0u)
+        return 0u;
+    uint8_t n = 0;
+    for (uint8_t i = 0; i < 8u; i++)
+        if (((mask >> i) & 1u) != 0u) {
+            if (n >= outmax || (uint16_t)base + (uint16_t)i > 0xFFu)
+                return 0u;
+            out[n++] = (uint8_t)(base + i);
+        }
+    return n;
 }
 
 static inline const char *iotdata_node_tlv_status_reason_str(const uint8_t reason) {
@@ -1547,7 +1905,7 @@ typedef struct {
     bool has_duration, has_types, has_kinds, has_delay;
 } iotdata_node_receive_t;
 
-static inline void iotdata_node_receive_parse(const uint8_t *const kv, const size_t kvlen, iotdata_node_receive_t *const out) {
+static inline void iotdata_node_receive_decode(const uint8_t *const kv, const size_t kvlen, iotdata_node_receive_t *const out) {
     *out = (iotdata_node_receive_t){ 0 };
     size_t cur = 0;
     uint8_t key, vlen;
@@ -1586,7 +1944,7 @@ static inline size_t iotdata_node_receive_build(uint8_t *const buf, const size_t
         iotdata_kvr_add_u16(&kv, IOTDATA_NODE_RECEIVE_KINDS, kinds);
     if (delay_s != 0)
         iotdata_kvr_add_u32(&kv, IOTDATA_NODE_RECEIVE_DELAY_S, (delay_s > IOTDATA_NODE_RECEIVE_DELAY_S_MAX) ? (uint32_t)IOTDATA_NODE_RECEIVE_DELAY_S_MAX : delay_s);
-    return kv.overflow ? 0 : kv.len;
+    return !kv.overflow ? kv.len : 0;
 }
 
 /* The two header predicates every node applies to an arriving frame. Kept here rather than in each
@@ -1604,7 +1962,7 @@ static inline bool iotdata_node_addressed_to(const uint16_t header_station, cons
 static inline bool iotdata_node_receive_find(const iotdata_decoder_t *const dec, iotdata_node_receive_t *const out) {
     for (uint8_t i = 0; i < dec->tlv_count; i++)
         if (dec->tlv[i].type == IOTDATA_NODE_TLV_RECEIVE && dec->tlv[i].format == IOTDATA_TLV_FMT_RAW) {
-            iotdata_node_receive_parse(dec->tlv[i].raw, dec->tlv[i].length, out);
+            iotdata_node_receive_decode(dec->tlv[i].raw, dec->tlv[i].length, out);
             return true;
         }
     return false;
@@ -1883,7 +2241,7 @@ typedef struct {
 } iotdata_content_manifest_t;
 
 /* The header every sub-kind starts with. Returns the length written, or 0. */
-static inline size_t iotdata_content_header_pack(uint8_t *const buf, const size_t size, const uint8_t kind, const uint8_t tag, const uint32_t id) {
+static inline size_t iotdata_content_header_encode(uint8_t *const buf, const size_t size, const uint8_t kind, const uint8_t tag, const uint32_t id) {
     if (buf == NULL || size < (size_t)IOTDATA_CONTENT_HEADER_SIZE || kind > 0x0Fu || tag > (uint8_t)IOTDATA_CONTENT_TAG_MAX || id > (uint32_t)IOTDATA_CONTENT_ID_MAX)
         return 0;
     buf[0] = (uint8_t)((uint8_t)(kind << 4) | tag);
@@ -1893,7 +2251,7 @@ static inline size_t iotdata_content_header_pack(uint8_t *const buf, const size_
 
 /* Read it back. Any out pointer may be NULL -- a reader switching on the sub-kind wants only that
    one, and asking for the id before it knows what it is looking at would be premature. */
-static inline bool iotdata_content_header_parse(const uint8_t *const val, const size_t vlen, uint8_t *const kind, uint8_t *const tag, uint32_t *const id) {
+static inline bool iotdata_content_header_decode(const uint8_t *const val, const size_t vlen, uint8_t *const kind, uint8_t *const tag, uint32_t *const id) {
     if (val == NULL || vlen < (size_t)IOTDATA_CONTENT_HEADER_SIZE)
         return false;
     if (kind != NULL)
@@ -1907,14 +2265,14 @@ static inline bool iotdata_content_header_parse(const uint8_t *const val, const 
 
 /* One MANIFEST TLV's value. Returns the length written, or 0 if it does not fit -- a manifest is
    never truncated to fit, because a half-stated offer is not a smaller offer. */
-static inline size_t iotdata_content_manifest_pack(uint8_t *const buf, const size_t size, const iotdata_content_manifest_t *const m) {
+static inline size_t iotdata_content_manifest_encode(uint8_t *const buf, const size_t size, const iotdata_content_manifest_t *const m) {
     if (buf == NULL || m == NULL)
         return 0;
     const char *const name = (m->name != NULL) ? m->name : "";
     const size_t nlen = strlen(name), need = (size_t)IOTDATA_CONTENT_MANIFEST_SIZE + nlen;
     if (need > size || m->size > (uint32_t)IOTDATA_CONTENT_SIZE_MAX || m->sig_id > (uint32_t)IOTDATA_CONTENT_ID_MAX)
         return 0;
-    if (iotdata_content_header_pack(buf, size, (uint8_t)IOTDATA_CONTENT_MANIFEST, m->generation, m->id) == 0)
+    if (iotdata_content_header_encode(buf, size, (uint8_t)IOTDATA_CONTENT_MANIFEST, m->generation, m->id) == 0)
         return 0;
     iotdata_node_entry_put_u24(buf, 4, m->size);
     iotdata_node_entry_put_u64(buf, 7, m->hash);
@@ -1930,10 +2288,10 @@ static inline size_t iotdata_content_manifest_pack(uint8_t *const buf, const siz
    positional packing keeps a weak form of kvr's extensibility for nothing, because a field
    APPENDED after the name is simply never read by a decoder that stops when it has consumed what
    it knows. That is why new fields go at the end and never among these. */
-static inline bool iotdata_content_manifest_parse(const uint8_t *const val, const size_t vlen, iotdata_content_manifest_t *const out) {
+static inline bool iotdata_content_manifest_decode(const uint8_t *const val, const size_t vlen, iotdata_content_manifest_t *const out) {
     uint8_t kind = 0, tag = 0;
     uint32_t id = 0;
-    if (out == NULL || !iotdata_content_header_parse(val, vlen, &kind, &tag, &id))
+    if (out == NULL || !iotdata_content_header_decode(val, vlen, &kind, &tag, &id))
         return false;
     if (kind != (uint8_t)IOTDATA_CONTENT_MANIFEST || vlen < (size_t)IOTDATA_CONTENT_MANIFEST_SIZE)
         return false;
@@ -2086,17 +2444,17 @@ static inline uint8_t iotdata_content_inventory_select_scope(const uint8_t *cons
 }
 
 typedef struct {
-    uint32_t id;       /* u24 */
-    uint8_t state;     /* IOTDATA_CONTENT_STATE_*            */
-    uint8_t flags;     /* IOTDATA_CONTENT_INVENTORY_FLAG_*    */
-    uint32_t size;     /* u24 bytes the object IS; 0 = unknown */
-    uint32_t held;     /* u24 bytes present                   */
-    uint16_t since_s;  /* since the last thing that moved     */
+    uint32_t id;      /* u24 */
+    uint8_t state;    /* IOTDATA_CONTENT_STATE_*            */
+    uint8_t flags;    /* IOTDATA_CONTENT_INVENTORY_FLAG_*    */
+    uint32_t size;    /* u24 bytes the object IS; 0 = unknown */
+    uint32_t held;    /* u24 bytes present                   */
+    uint16_t since_s; /* since the last thing that moved     */
 } iotdata_content_inventory_item_t;
 
 /* One entry into `buf`. Returns the length written, or 0 -- a truncated entry is not a smaller
    entry, so it is refused rather than clipped, exactly as a manifest is. */
-static inline size_t iotdata_content_inventory_item_pack(uint8_t *const buf, const size_t size, const iotdata_content_inventory_item_t *const e) {
+static inline size_t iotdata_content_inventory_item_encode(uint8_t *const buf, const size_t size, const iotdata_content_inventory_item_t *const e) {
     if (buf == NULL || e == NULL || size < (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE)
         return 0;
     if (e->id > (uint32_t)IOTDATA_CONTENT_ID_MAX || e->size > (uint32_t)IOTDATA_CONTENT_SIZE_MAX || e->held > (uint32_t)IOTDATA_CONTENT_SIZE_MAX)
@@ -2115,7 +2473,7 @@ static inline size_t iotdata_content_inventory_item_pack(uint8_t *const buf, con
    weak extensibility positional packing gives: an entry WIDENED later is read by its own decoder
    and skipped cleanly by this one only if the width is agreed, so the width is a protocol constant
    and not a guess. */
-static inline bool iotdata_content_inventory_item_parse(const uint8_t *const val, const size_t vlen, const uint8_t index, iotdata_content_inventory_item_t *const out) {
+static inline bool iotdata_content_inventory_item_decode(const uint8_t *const val, const size_t vlen, const uint8_t index, iotdata_content_inventory_item_t *const out) {
     const size_t at = (size_t)IOTDATA_CONTENT_HEADER_SIZE + (size_t)index * (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE;
     if (val == NULL || out == NULL || at + (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE > vlen)
         return false;
@@ -2149,7 +2507,7 @@ static inline uint8_t iotdata_content_inventory_item_capacity(const size_t room)
    trick INVENTORY_ALL and SIG_NONE make of a value that was never available to mean anything else.
    It comes back as the offset of the NEXT entry.
  *
- * `out->name` POINTS INTO `val`, exactly as iotdata_content_manifest_parse() leaves it, so it is
+ * `out->name` POINTS INTO `val`, exactly as iotdata_content_manifest_decode() leaves it, so it is
  * valid only as long as the frame buffer is. Nothing is copied.
  *
  * AN ENTRY THAT DOES NOT PARSE ENDS THE WALK rather than being skipped. There is no per-entry
@@ -2161,7 +2519,7 @@ static inline bool iotdata_content_inventory_manifest_next(const uint8_t *const 
     if (val == NULL || cursor == NULL || out == NULL)
         return false;
     const size_t at = (*cursor == 0u) ? (size_t)IOTDATA_CONTENT_HEADER_SIZE : *cursor;
-    if (at >= vlen || !iotdata_content_manifest_parse(&val[at], vlen - at, out))
+    if (at >= vlen || !iotdata_content_manifest_decode(&val[at], vlen - at, out))
         return false;
     /* What that parse CONSUMED, which it does not return and which is derivable without a second
        scan: the fixed part, the name it just pointed us at, and the NUL that ended it. */
@@ -2282,7 +2640,7 @@ static inline size_t iotdata_node_variant_stated_slots(const iotdata_variant_def
 }
 
 /* Encode one ENTRY value. Returns the length, or 0 if it does not fit. */
-static inline size_t iotdata_node_variant_encode(const iotdata_variant_def_t *const def, const uint8_t variant, uint8_t *const buf, const size_t size) {
+static inline size_t iotdata_node_variant_encode_entry(const iotdata_variant_def_t *const def, const uint8_t variant, uint8_t *const buf, const size_t size) {
     if (def == NULL || buf == NULL || size < 1u)
         return 0;
     const size_t slots = iotdata_node_variant_stated_slots(def), need = 1u + slots * 2u;
@@ -2334,7 +2692,7 @@ static inline uint8_t iotdata_node_variant_of(const uint8_t *const v, const size
 }
 
 /* How many slots an ENTRY value states. An odd remainder cannot be an array of u16 and reads as 0. */
-static inline size_t iotdata_node_variant_decode(const uint8_t *const v, const size_t vlen) {
+static inline size_t iotdata_node_variant_decode_entry(const uint8_t *const v, const size_t vlen) {
     if (iotdata_node_variant_of(v, vlen) == IOTDATA_NODE_VARIANT_NONE || ((vlen - 1u) % 2u) != 0u)
         return 0;
     return (vlen - 1u) / 2u;
@@ -2342,7 +2700,7 @@ static inline size_t iotdata_node_variant_decode(const uint8_t *const v, const s
 
 /* The field in one slot of an ENTRY value. Past the end is NONE, which is what makes trimming safe. */
 static inline uint16_t iotdata_node_variant_field_at(const uint8_t *const v, const size_t vlen, const size_t slot) {
-    if (slot >= iotdata_node_variant_decode(v, vlen))
+    if (slot >= iotdata_node_variant_decode_entry(v, vlen))
         return IOTDATA_NODE_VARIANT_FIELD_NONE;
     return (uint16_t)(((uint16_t)v[1u + slot * 2u] << 8) | v[2u + slot * 2u]);
 }
