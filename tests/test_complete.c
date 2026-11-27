@@ -879,12 +879,19 @@ static void test_kv_string_round_trip(void) {
  * place to grow into.
  * =========================================================================*/
 
+/* NULL-safe name comparison: a lookup that returns NULL has FAILED, and must not compare equal to
+   another failed one. Two unnamed things are not the same thing. */
+static bool _name_is(const char *const got, const char *const want) {
+    return got != NULL && want != NULL && strcmp(got, want) == 0;
+}
+
 static void test_node_definitions(void) {
     TEST("Node system TLV definitions");
 
-    /* CONTENT is absent on purpose: it is the one system type that is NOT a kvr, so it has no
-       keydef to check. It is asserted separately below. */
-    const uint8_t types[] = { IOTDATA_NODE_TLV_VERSION, IOTDATA_NODE_TLV_VARIANT, IOTDATA_NODE_TLV_CONTROL, IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_TLV_CONFIG, IOTDATA_NODE_TLV_DIAGNOSTICS };
+    /* THREE TYPES ARE ABSENT ON PURPOSE and for two different reasons. CONTENT is not a kvr at all,
+       so it has no keydef to check. REQUEST and CONTROL are kvr but key by SUBJECT, so their
+       vocabulary is the subject space rather than a table here. Both are asserted separately below. */
+    const uint8_t types[] = { IOTDATA_NODE_TLV_VERSION, IOTDATA_NODE_TLV_VARIANT, IOTDATA_NODE_TLV_STATUS, IOTDATA_NODE_TLV_CONFIG, IOTDATA_NODE_TLV_DIAGNOSTICS };
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
         ASSERT_TRUE(iotdata_tlv_type_is_system(types[i]), "type is system");
         ASSERT_TRUE(iotdata_node_tlv_name(types[i]) != NULL, "type is named");
@@ -913,13 +920,47 @@ static void test_node_definitions(void) {
        them, so a hole reappearing means a type was retired without the count being closed up. */
     for (uint8_t t = 0; t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++)
         ASSERT_TRUE(iotdata_node_tlv_name(t) != NULL, "every type inside the count is named");
-    ASSERT_EQ(IOTDATA_NODE_TLV_SYSTEM_COUNT, 0x0A, "ten types, packed from zero");
+    ASSERT_EQ(IOTDATA_NODE_TLV_SYSTEM_COUNT, 0x0B, "eleven types, packed from zero");
 
-    /* CONTROL has exactly two keys, and both are variable: everything else is vocabulary */
-    size_t nc = 0;
-    const iotdata_node_keydef_t *const ctl = iotdata_node_tlv_keys(IOTDATA_NODE_TLV_CONTROL, &nc);
-    ASSERT_TRUE(ctl != NULL && nc == 2, "two control keys");
-    ASSERT_TRUE(ctl[0].key == IOTDATA_NODE_CONTROL_REQUEST && ctl[1].key == IOTDATA_NODE_CONTROL_CONTROL, "request and control");
+    /* NO KEYS OF THEIR OWN, BECAUSE THE SUBJECT IS THE KEY (2026-11-27). These were two keys of one
+       CONTROL type, then one fixed key each of two types for a day, and the fixed key was a byte
+       that was always the same byte -- so it is gone and the subject took its place. THE TABLE IS
+       ABSENT RATHER THAN EMPTY, and that is the claim: a vendor subject at 0x90 is a valid key of
+       both, so no table here could ever list the vocabulary. */
+    size_t nc = 1, nr = 1;
+    ASSERT_TRUE(iotdata_node_tlv_keys(IOTDATA_NODE_TLV_CONTROL, &nc) == NULL && nc == 0, "CONTROL has no key table: its keys are subjects");
+    ASSERT_TRUE(iotdata_node_tlv_keys(IOTDATA_NODE_TLV_REQUEST, &nr) == NULL && nr == 0, "nor does REQUEST, for the same reason");
+    ASSERT_TRUE(iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_REQUEST) && iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_CONTROL), "and both say so");
+    ASSERT_TRUE(!iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_STATUS) && !iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_CONTENT), "while no other type does -- not even the keyless one");
+
+    /* AND THE LOOKUPS ROUTE TO THE SUBJECT VOCABULARY, so a caller of the three key functions needs
+       to know none of the above. This is the whole of what replaced the two key tables. */
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_TLV_VERSION), "version"), "a REQUEST key is named by its subject");
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_CONTROL, IOTDATA_NODE_SUBJECT_MESH), "mesh"), "and so is a CONTROL key that is not a type");
+    ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_REQUEST, "status"), (int)IOTDATA_NODE_TLV_STATUS, "the inverse holds, which is what makes `requ status` parse");
+    ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_CONTROL, "node"), (int)IOTDATA_NODE_SUBJECT_NODE, "and `ctrl node` with it");
+    ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_REQUEST, "nonesuch"), -1, "a word that is no subject resolves to nothing");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_TLV_VERSION), IOTDATA_NODE_WIDTH_VARIABLE, "every subject key is variable width");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_CONTROL, 0x90), IOTDATA_NODE_WIDTH_VARIABLE, "a proprietary subject key included");
+
+    /* THE TWO NOW SHARE ONE KEY SPACE, which is the cost the scheme accepted and is asserted so
+       that it is a decision in the record rather than an accident: the TLV TYPE is the only thing
+       that tells a question from a command. What stands in for the old redundancy is the question
+       below -- does this subject bear verbs at all. */
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_TLV_STATUS), iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_CONTROL, IOTDATA_NODE_TLV_STATUS)), "one subject, one key, both types");
+    ASSERT_TRUE(iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_NODE) && iotdata_node_subject_has_action(IOTDATA_NODE_TLV_DIAGNOSTICS), "NODE and DIAGNOSTICS bear verbs");
+    ASSERT_TRUE(!iotdata_node_subject_has_action(IOTDATA_NODE_TLV_VERSION) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_SETTINGS), "VERSION and SETTINGS do not, so a request misrouted into the CONTROL arm is refused");
+    ASSERT_TRUE(iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_PROPRIETARY), "and the implementer's half always does: we cannot know what it defines");
+
+    /* THE SUBJECT VOCABULARY IS DERIVED, not a second list: a type is named by iotdata_node_tlv_name
+       and only the non-type subjects are spelled out. A type added without a subject row is
+       therefore impossible, which is the mistake this would otherwise be waiting to catch. */
+    for (uint8_t t = 0; t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++)
+        ASSERT_TRUE(_name_is(iotdata_node_subject_name(t), iotdata_node_tlv_name(t)), "every type names itself as a subject");
+    ASSERT_TRUE(iotdata_node_subject_name(0x7F) == NULL, "an unassigned system subject is unnamed");
+    ASSERT_EQ(iotdata_node_subject_from_name("mesh"), (int)IOTDATA_NODE_SUBJECT_MESH, "and the non-type subjects round trip");
+    ASSERT_EQ(iotdata_node_subject_from_name("node"), (int)IOTDATA_NODE_SUBJECT_NODE, "both of them");
+    ASSERT_TRUE(iotdata_node_tlv_from_name("request") == (int)IOTDATA_NODE_TLV_REQUEST, "and `request` names the type, so a reporting rule can carry it");
 
     /* subjects reach PAST the type space, which is the point: a station id is about no type */
     ASSERT_TRUE(!iotdata_node_subject_is_type(IOTDATA_NODE_SUBJECT_NODE), "NODE is not a type");

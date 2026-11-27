@@ -184,6 +184,24 @@
 
 /* -------------------------------------------------------------------------
  * System TLV types
+ *
+ * TWO PAIRS, AND THE PAIRS ARE WHAT THE SPLIT IS FOR (2026-11-27). Driving a node used to be one
+ * type, CONTROL, carrying two keys: REQUEST (what you may ASK) and CONTROL (what you may TELL).
+ * Those are not two halves of one thing, they are one half each of two:
+ *
+ *   REQUEST + SETTINGS   the NODE PLATFORM's pair. Fixed. An application can neither alter nor
+ *                        extend either -- asking is asking, whatever the device is, and SETTINGS
+ *                        is the protocol's own state. Both still take a PROPRIETARY subject, so a
+ *                        vendor's own type is askable without the vocabulary moving.
+ *   CONTROL + CONFIG     the APPLICATION's pair, and exactly parallel to each other. CONFIG's
+ *                        system key half has always been reserved and empty because the rows are
+ *                        the device's; CONTROL's verbs are the device's for the same reason.
+ *
+ * So "what the protocol does" and "what this device does" are now two axes instead of one type
+ * carrying both. The line was already drawn -- it was CONTROL's two keys, and it was separately
+ * selectable as `ctrl request` / `ctrl control` -- and this is that line promoted from a key to a
+ * type. Promoting it left the old key as a constant, which is why the keys are gone and the SUBJECT
+ * is the key: see REQUEST (0x0A) AND CONTROL (0x03): THE SUBJECT IS THE KEY below.
  * ----------------------------------------------------------------------- */
 
 #define IOTDATA_NODE_TLV_RECEIVE               0x00 /* when this node can be reached (see RECEIVE above)  */
@@ -196,7 +214,8 @@
 #define IOTDATA_NODE_TLV_CONTENT               0x07 /* bulk payload: firmware image, user data            */
 #define IOTDATA_NODE_TLV_DISCRIMINATOR         0x08 /* opaque bytes; a hash-changer                       */
 #define IOTDATA_NODE_TLV_SETTINGS              0x09 /* the PROTOCOL's own settings: read and write        */
-#define IOTDATA_NODE_TLV_SYSTEM_LAST           IOTDATA_NODE_TLV_SETTINGS
+#define IOTDATA_NODE_TLV_REQUEST               0x0A /* questions TO a node, and what it may be ASKED      */
+#define IOTDATA_NODE_TLV_SYSTEM_LAST           IOTDATA_NODE_TLV_REQUEST
 #define IOTDATA_NODE_TLV_SYSTEM_COUNT          (IOTDATA_NODE_TLV_SYSTEM_LAST + 1)
 #define IOTDATA_NODE_TLV_NONE                  0xFF /* sentinal, not encodeable */
 
@@ -220,7 +239,7 @@
    space, which ends at IOTDATA_TLV_TYPE_MAX = 63 -- so types 32..63 had no bit and the field's width
    disagreed with the space it addressed. Narrowed rather than widened, because the set worth
    narrowing a window to is the system set: 16 bits cover 0x00..0x0F against a system space that ends
-   at 0x09, and a proprietary type is not something a holder can reason about anyway. Nothing ever
+   at 0x0A, and a proprietary type is not something a holder can reason about anyway. Nothing ever
    set it, so no frame on the air carried it and the width cost nothing to change. */
 #define IOTDATA_NODE_RECEIVE_TYPES             0x01 /* u16 bitmask, bit N = "I accept system TLV type N" */
 /* FUTURE IMPLEMENTATION, and the state of it is written down rather than left to be rediscovered:
@@ -424,32 +443,69 @@
    nothing complained -- and it was one edit from being two different values that still compiled. */
 
 /* -------------------------------------------------------------------------
- * CONTROL keys (0x03)
+ * REQUEST (0x0A) and CONTROL (0x03): THE SUBJECT IS THE KEY
  *
- * TWO KEYS, AND EVERYTHING ELSE IS VOCABULARY.
+ *   REQUEST   key: a SUBJECT   value: [ subject-specific selection ... ]
+ *   CONTROL   key: a SUBJECT   value: [ action ][ subject-specific arguments ... ]
  *
- *   REQUEST   value: [ subject ][ subject-specific selection ... ]
- *   CONTROL   value: [ subject ][ action ][ subject-specific arguments ... ]
+ * THESE TWO TYPES DEFINE NO KEYS OF THEIR OWN, and that is the whole of it. Every other kvr type
+ * has a key table below; these two have the SUBJECT SPACE instead, which is why you will not find
+ * an IOTDATA_NODE_REQUEST_* or IOTDATA_NODE_CONTROL_* key constant here.
  *
- * An empty selection is the unqualified request -- "everything you have for that subject". A
+ * THE THREE SCHEMES, because the shape only reads as obvious from the far side (2026-11-27):
+ *
+ *   1. a key DERIVED from the type as (type << 3), reserving eight keys per type
+ *   2. ONE fixed key per type -- REQUEST 0x00, CONTROL 0x01 -- with [subject] leading the value
+ *   3. the SUBJECT AS THE KEY, and the value is what remains after it
+ *
+ * (1) died of three faults, the third fatal: it spent half the system key space on eight types,
+ * it COLLIDED (RECEIVE is type 0x00, so its derived request key was 0x00, which was REBOOT), and
+ * it could not address the PROPRIETARY half at all -- type 0x2A derives 0x150, off the end of a
+ * byte, so a vendor's own types were unrequestable, quietly contradicting the rule that the upper
+ * half of every space belongs to the implementer.
+ *
+ * (2) was right for a day and carried a byte that was always the same byte. Once REQUEST became a
+ * type of its own, the key said nothing the TLV type had not already said: a fixed key is not a
+ * discriminator, it is a constant.
+ *
+ * (3) IS AN EXACT FIT, and that is not luck -- both spaces are a byte that halves at 0x80:
+ *
+ *       subject   0x00..0x3F types   0x40..0x7F system non-types   0x80..0xFF proprietary
+ *       kvr key   0x00..0x7F system ............................   0x80..0xFF proprietary
+ *
+ * So a vendor subject is a proprietary KEY, which is what a reader that does not know it should
+ * skip it as -- and the one thing (1) could not express is now expressed by the numbering itself.
+ * It also closes the loop the other way: the key field is a full byte (iotdata_kvr_add takes a
+ * uint8_t), so nothing was narrowed to buy this. 62 system subjects remain unspent.
+ *
+ * WHAT IT BOUGHT BESIDES A BYTE PER ENTRY, which is the part worth having: these two stop being
+ * special cases in the selection machinery. A one-key type could only be asked WHOLESALE -- its
+ * selection had its single key to narrow, which is the same answer twice -- so "what verbs do you
+ * have for the mesh?" was unaskable. With the subject as the key they are ordinary kvr subjects
+ * whose key window is a subject list, and the selection rules below apply to them unchanged:
+ *
+ *       requ version status     which of VERSION and STATUS may I ask you for?
+ *       ctrl mesh               what may I tell you to do about the mesh?
+ *
+ * AND THE INVENTORY IS AN EMPTY VALUE. "You may ask me for VERSION" is the subject as key with no
+ * value at all -- iotdata_kvr_add_flag(), which the library already had for exactly this shape.
+ * The answer direction and the asking direction are the same bytes with the tail cut off, which is
+ * correct: the frame's direction is what tells an offer from a request, and always was.
+ *
+ * WHAT IT COST, recorded because the previous scheme was chosen for it: the two types now share
+ * one key space, so an entry no longer carries a redundant check that it is on the right axis. The
+ * TLV type is the only discriminator, which is what the split was for. The residual risk is narrow
+ * -- a decoder that routes 0x0A into the control arm reads a qualified request's first SELECTION
+ * byte as an ACTION -- so the control arm asks iotdata_node_subject_has_action() rather than
+ * trusting that a subject which arrived there belongs there. A stale decoder was never the worry:
+ * one built before the split does not know type 0x0A and skips the whole TLV.
+ *
+ * AN EMPTY SELECTION is the unqualified request -- "everything you have for that subject". A
  * non-empty one is read by the subject, because each subject owns its inner protocol: STATUS reads
- * it as a scope byte, and a proprietary subject reads it however its vendor likes.
- *
- * This replaces a scheme where a command key was DERIVED from the type as (type << 3), reserving
- * eight keys per type. That had three problems and the third is the one that mattered:
- *
- *   - it spent half the system key space on eight types, mostly on slots nothing used
- *   - it collided: RECEIVE is type 0x00, so its derived request key was 0x00, which was REBOOT
- *   - it could not address the PROPRIETARY half at all. Type 0x2A derives 0x150, off the end of a
- *     byte, so a vendor's own types were unrequestable -- which quietly contradicted the rule that
- *     the upper half of every space belongs to the implementer.
- *
- * It also gave a QUALIFIED request nowhere to live: VERSION_REQUEST took no value, so "tell me
- * just your serial" was unsayable. Now it is [ VERSION ][ SERIAL ].
+ * it as a scope byte, and a proprietary subject reads it however its vendor likes. A QUALIFIED
+ * request had nowhere to live under (1): VERSION_REQUEST took no value, so "tell me just your
+ * serial" was unsayable. It is [ VERSION ][ SERIAL ] -- key VERSION, value SERIAL.
  * ----------------------------------------------------------------------- */
-
-#define IOTDATA_NODE_CONTROL_REQUEST           0x00 /* [subject][selection...]                 */
-#define IOTDATA_NODE_CONTROL_CONTROL           0x01 /* [subject][action][args...]              */
 
 /* -------------------------------------------------------------------------
  * SUBJECTS
@@ -473,6 +529,40 @@ static inline bool iotdata_node_subject_is_type(const uint8_t subject) {
     return subject <= IOTDATA_TLV_TYPE_MAX;
 }
 
+/* THE SUBJECT'S NAME AND ITS INVERSE, which are also REQUEST's and CONTROL's KEY vocabulary now
+   that the subject is the key. Both are DERIVED -- iotdata_node_tlv_name() for a subject that is a
+   type, and only the non-type subjects are spelled here -- for the reason the type inverse below
+   gives: a type added there must be addressable without anyone remembering to say so twice. They
+   are declared here, beside the subjects, and defined after the names they are built from.
+   The asymmetry is iotdata_node_tlv_name()'s own: every type NAMES, only a reportable one RESOLVES
+   (nothing selects DISCRIMINATOR by word), so a round trip holds for every subject worth asking. */
+static inline const char *iotdata_node_subject_name(const uint8_t subject);
+static inline int iotdata_node_subject_from_name(const char *const want);
+
+/* DOES THIS SUBJECT CARRY ACTIONS AT ALL -- the question the CONTROL arm asks before it reads a
+   value's first byte as a verb, and the protocol's own statement of which subjects are verb-bearing.
+   PROPRIETARY IS ALWAYS YES: the upper half is the implementer's and we cannot know what it defines.
+   A system subject that gains verbs gains a line here, the same discipline as tlv_is_reportable().
+
+   HOW FAR IT REACHES, stated rather than implied: it is a guard, not a discriminator. Since the
+   subject became the key, a REQUEST entry misrouted into the CONTROL arm presents its first
+   SELECTION byte where an ACTION belongs, and this refuses the ones whose subject takes no verbs at
+   all (`vers serial`, `sett station`). It cannot catch a subject that takes both -- `stat mesh`
+   offers scope 0x02 where STATUS's actions live -- and nothing but the TLV type can. That is the
+   trade the subject-as-key scheme accepted, and it is written up where the keys were. */
+static inline bool iotdata_node_subject_has_action(const uint8_t subject) {
+    switch (subject) {
+    case IOTDATA_NODE_SUBJECT_NODE:
+    case IOTDATA_NODE_SUBJECT_MESH:
+    case IOTDATA_NODE_TLV_STATUS:
+    case IOTDATA_NODE_TLV_DIAGNOSTICS:
+    case IOTDATA_NODE_TLV_CONTENT:
+        return true;
+    default:
+        return subject >= IOTDATA_NODE_SUBJECT_PROPRIETARY;
+    }
+}
+
 /* THE INVERSE OF THE NAME, over the REPORTABLE types -- which is what a name is ever used to pick:
    a subject for a reporting rule, on a console, in a config row or over the control channel. Driven
    off iotdata_node_tlv_name() rather than a list of its own, so a type added there is addressable
@@ -492,6 +582,12 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
     case IOTDATA_NODE_TLV_DIAGNOSTICS:
     case IOTDATA_NODE_TLV_CONTENT:
     case IOTDATA_NODE_TLV_SETTINGS:
+    /* REQUEST IS REPORTABLE FOR CONTROL'S REASON, and the two halves of the old inventory are now
+       the two types' own reports: a REQUEST report is what you may ASK this node for, a CONTROL
+       report what you may TELL it to do, and each is one empty-valued entry per subject it admits.
+       A node that answered one and not the other would be the shape TABLE 2b got wrong before the
+       split -- and since each is keyed by SUBJECT, either can be asked about one subject alone. */
+    case IOTDATA_NODE_TLV_REQUEST:
         return true;
     default:
         return false;
@@ -1200,7 +1296,11 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *   0x00                      (not a selector; the rule never fires at all)
  *   VERSION      key, u8      a KEY WINDOW               --                  [key]*
  *   VARIANT      key, u8      a KEY WINDOW               --                  [key]*
- *   CONTROL      key, u8      a KEY WINDOW               --                  [key]*
+ *   CONTROL      SUBJECT, u8  a KEY WINDOW               --                  [subject]*
+ *   REQUEST      SUBJECT, u8  a KEY WINDOW               --                  [subject]*
+ *   0x0A, 0x03               (their key IS a subject, so the window addresses subjects: a base of
+ *                            0x40 and a mask of 0b11 is {NODE, MESH}, which is how a RULE narrows
+ *                            an inventory to one subject -- see THE SUBJECT IS THE KEY)
  *   STATUS       key, u8      a GROUP mask               PERSIST             [scope][key]*
  *   CONFIG       row id, u16  ALL | WRITTEN              --                  [scope][id:u16]*
  *   DIAGNOSTICS  --           a SEVERITY FLOOR [tbd]     a CATEGORY [tbd]    -- (see below)
@@ -1287,20 +1387,37 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *                selection yet, so it is
  *                latent; it is VARIANT's
  *                own walk step to close.
- *   CONTROL      A KEY WINDOW:                -- none defined             (nothing)
- *   0x03         REQUEST is what you may      (see TABLE 1 on hot-plug)
- *                ASK this node for and
- *                CONTROL is what you may
- *                TELL it to do. SINCE
- *                2026-11-26; the row read
- *                "none defined (an
- *                inventory has no parts)",
- *                wrong the same way
- *                VERSION's was -- it has
- *                exactly two, gathered from
- *                different places, and a
- *                manager that wants one
- *                does not want the other.
+ *   CONTROL      A KEY WINDOW over SUBJECTS:  -- none defined             (nothing)
+ *   REQUEST      which of the subjects this   (see TABLE 1 on hot-plug)
+ *   0x03, 0x0A   node admits. REQUEST is
+ *                what you may ASK it for,
+ *                CONTROL what you may TELL
+ *                it to do, and each answers
+ *                one EMPTY-VALUED entry per
+ *                subject.
+ *                THIS ROW HAS BEEN WRONG
+ *                TWICE AND THE REASON IS THE
+ *                SAME BOTH TIMES -- it read
+ *                "none defined (an inventory
+ *                has no parts)", then (from
+ *                2026-11-26) "exactly two",
+ *                naming the two keys of the
+ *                one CONTROL type. An
+ *                inventory's parts are the
+ *                SUBJECTS it lists, and were
+ *                all along; counting the
+ *                AXES as the parts was the
+ *                error, and the split that
+ *                made them two types left
+ *                one part each, which is the
+ *                shape that made it obvious.
+ *                Since the subject is the
+ *                key, `ctrl mesh' and
+ *                `requ version status' are
+ *                the narrowings, and they
+ *                need no vocabulary of their
+ *                own: the subject names ARE
+ *                the words.
  *   STATUS       STATUS_SCOPE_* bitmask:      STATUS_SPECIFIC_PERSIST:    on-period:360m,
  *   0x04         NODE|MESH|PEERS|FILTERS|     the persistence health      on-change:1m
  *                MESH_PEERS|CONTENT           crossed a level. A STATUS   /NODE/PERSIST
@@ -1355,13 +1472,16 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *                this header. If that is not true of it, the MECHANISM is wrong, not the subject.
  *
  * FOUR VOCABULARIES ARE NOT DEFINED YET and are marked so rather than left blank, because an
- * undefined vocabulary and an empty one are different: a subject with no scope is one where the
- * question does not arise (an inventory of actions has no parts), and a subject marked NOT DEFINED
- * YET is one where it does and nobody has answered it.
+ * undefined vocabulary and an empty one are different: a subject marked NOT DEFINED YET is one
+ * where the question arises and nobody has answered it. There is no longer a subject where the
+ * question does not arise -- the parenthetical here used to be "an inventory of actions has no
+ * parts", which is the error TABLE 2b's inventory row records twice over.
  *
  * AND A SCOPE THAT IS A KEY WINDOW IS NOT A SEPARATE VOCABULARY, which is the 2026-11-26 change:
  * where a kvr subject's parts ARE its keys, the key table is the vocabulary and the window needs
- * nothing registered here. VERSION, VARIANT and SETTINGS are all that shape.
+ * nothing registered here. VERSION, VARIANT and SETTINGS are all that shape -- and so are REQUEST
+ * and CONTROL since 2026-11-27, whose key table is the SUBJECT SPACE rather than a table of their
+ * own, which changes where the words come from and nothing about the mechanism.
  *
  * THE COARSEST SELECTOR -- THE RULE THAT DECIDES WHICH: A RULE NARROWS BY THE SUBJECT'S COARSEST
  * SELECTOR. Where a subject
@@ -1483,11 +1603,6 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_variant[] = {
     { IOTDATA_NODE_VARIANT_NAMES, IOTDATA_NODE_WIDTH_VARIABLE, "names" },
 };
 
-static const iotdata_node_keydef_t iotdata_node_tlv_keys_control[] = {
-    { IOTDATA_NODE_CONTROL_REQUEST, IOTDATA_NODE_WIDTH_VARIABLE, "request" },
-    { IOTDATA_NODE_CONTROL_CONTROL, IOTDATA_NODE_WIDTH_VARIABLE, "control" },
-};
-
 static const iotdata_node_keydef_t iotdata_node_tlv_keys_status[] = {
     { IOTDATA_NODE_STATUS_UPTIME_S, 4, "uptime_secs" },
     { IOTDATA_NODE_STATUS_LIFETIME_S, 4, "lifetime_secs" },
@@ -1580,6 +1695,8 @@ static inline const char *iotdata_node_tlv_name(const uint8_t type) {
         return "discriminator";
     case IOTDATA_NODE_TLV_SETTINGS:
         return "settings";
+    case IOTDATA_NODE_TLV_REQUEST:
+        return "request";
     case IOTDATA_TLV_TYPE_PARTIAL:
         return "partial";
     default:
@@ -1611,6 +1728,39 @@ static inline int iotdata_node_tlv_from_name(const char *const want) {
     return -1;
 }
 
+/* The subject vocabulary, declared beside the subjects themselves. A subject that is a type is
+   named by the type, so these two carry only what a type cannot: the subjects that are NOT types. */
+static inline const char *iotdata_node_subject_name(const uint8_t subject) {
+    switch (subject) {
+    case IOTDATA_NODE_SUBJECT_NODE:
+        return "node";
+    case IOTDATA_NODE_SUBJECT_MESH:
+        return "mesh";
+    default:
+        return iotdata_node_subject_is_type(subject) ? iotdata_node_tlv_name(subject) : NULL;
+    }
+}
+
+static inline int iotdata_node_subject_from_name(const char *const want) {
+    if (want == NULL)
+        return -1;
+    if (_iotdata_node_name_same("node", want))
+        return (int)IOTDATA_NODE_SUBJECT_NODE;
+    if (_iotdata_node_name_same("mesh", want))
+        return (int)IOTDATA_NODE_SUBJECT_MESH;
+    return iotdata_node_tlv_from_name(want);
+}
+
+/* THE KEY TABLE OF A TYPE, or NULL for a type that HAS NO ENUMERABLE KEY VOCABULARY. Three kinds
+   of type answer NULL and they are not the same kind of nothing:
+     - CONTENT is not a kvr at all: packed positional behind a 32-bit header.
+     - DISCRIMINATOR is opaque bytes with no keys to have.
+     - REQUEST and CONTROL key by SUBJECT, and the subject space is OPEN -- a vendor subject at
+       0x90 is a valid key of both that no table here could ever list. Their vocabulary is
+       iotdata_node_subject_name() and its inverse, and iotdata_node_tlv_key_name() /
+       _key_width() / _key_from_name() route to it, so a CALLER of those three needs to know none
+       of this. Only a caller that wants to ENUMERATE does, and for these two it must walk the
+       subject space instead. */
 static inline const iotdata_node_keydef_t *iotdata_node_tlv_keys(const uint8_t type, size_t *count) {
 #define IOTDATA_NODE_KEYS_RET(tbl) \
     do { \
@@ -1625,8 +1775,6 @@ static inline const iotdata_node_keydef_t *iotdata_node_tlv_keys(const uint8_t t
         IOTDATA_NODE_KEYS_RET(iotdata_node_tlv_keys_version);
     case IOTDATA_NODE_TLV_VARIANT:
         IOTDATA_NODE_KEYS_RET(iotdata_node_tlv_keys_variant);
-    case IOTDATA_NODE_TLV_CONTROL:
-        IOTDATA_NODE_KEYS_RET(iotdata_node_tlv_keys_control);
     case IOTDATA_NODE_TLV_STATUS:
         IOTDATA_NODE_KEYS_RET(iotdata_node_tlv_keys_status);
     case IOTDATA_NODE_TLV_CONFIG:
@@ -1652,12 +1800,26 @@ static inline const iotdata_node_keydef_t *__iotdata_node_tlv_keydef(const uint8
     return NULL;
 }
 
+/* IS THIS TYPE KEYED BY SUBJECT -- true for exactly REQUEST and CONTROL, and the one place the
+   three lookups below have to know it. Named rather than written out twice, so the pair cannot
+   drift apart in one of them. */
+static inline bool iotdata_node_tlv_keys_by_subject(const uint8_t type) {
+    return type == IOTDATA_NODE_TLV_REQUEST || type == IOTDATA_NODE_TLV_CONTROL;
+}
+
 static inline const char *iotdata_node_tlv_key_name(const uint8_t type, const uint8_t key) {
+    if (iotdata_node_tlv_keys_by_subject(type))
+        return iotdata_node_subject_name(key);
     const iotdata_node_keydef_t *const d = __iotdata_node_tlv_keydef(type, key);
     return (d != NULL) ? d->name : NULL;
 }
 
+/* EVERY SUBJECT KEY IS VARIABLE and says so rather than falling through to the default: a
+   selection and an argument list are both as long as they need to be, and a reader that asks is
+   owed an answer that was decided rather than one that was left over. */
 static inline uint8_t iotdata_node_tlv_key_width(const uint8_t type, const uint8_t key) {
+    if (iotdata_node_tlv_keys_by_subject(type))
+        return IOTDATA_NODE_WIDTH_VARIABLE;
     const iotdata_node_keydef_t *const d = __iotdata_node_tlv_keydef(type, key);
     return (d != NULL) ? d->width : IOTDATA_NODE_WIDTH_VARIABLE;
 }
@@ -1715,9 +1877,13 @@ static inline uint8_t iotdata_node_tlv_key_width(const uint8_t type, const uint8
 /* The key a NAME means, within one type's vocabulary, or -1 for a word that is not one of its
    keys. The spelling rule is _iotdata_node_name_same()'s, shared with the type names. */
 static inline int iotdata_node_tlv_key_from_name(const uint8_t type, const char *const want) {
+    if (want == NULL || *want == '\0')
+        return -1;
+    if (iotdata_node_tlv_keys_by_subject(type))
+        return iotdata_node_subject_from_name(want);
     size_t n = 0;
     const iotdata_node_keydef_t *const tbl = iotdata_node_tlv_keys(type, &n);
-    if (tbl == NULL || want == NULL || *want == '\0')
+    if (tbl == NULL)
         return -1;
     for (size_t i = 0; i < n; i++)
         if (_iotdata_node_name_same(tbl[i].name, want))
