@@ -729,6 +729,10 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_STATUS_SCOPE_FILTERS              0x08 /* the node filters table's entries                */
 #define IOTDATA_NODE_STATUS_SCOPE_MESH_PEERS           0x10 /* the nesg peers table's entries                  */
 #define IOTDATA_NODE_STATUS_SCOPE_CONTENT              0x20 /* the content VOLUME group (§15)                  */
+/* 0x40 IS THE LAST FREE SYSTEM SCOPE BIT. Six are spent and one remains, which is worth knowing
+   before a seventh group is proposed: a group that cannot be selected on its own is a group that
+   rides in NODE, and that is a one-way decision once a fleet has shipped. */
+#define IOTDATA_NODE_STATUS_SCOPE_PROPRIETARY          0x80 /* a vendor's own group(s), keys 0x80..0xFF        */
 /* CONTENT IS IN THE DEFAULT SET, which the table it replaced could never have been: a fixed
    handful of numbers is affordable on a cadence, and the aggregated progress pair is only an
    instrument if it arrives without being asked for. A node with no content module omits the group
@@ -856,6 +860,21 @@ static inline uint8_t iotdata_node_config_scope_from_name(const char *const s) {
  * about bytes and §15's record exists to stop a chunk count standing in for a size. Progress is
  * CHUNKS, because it is read by WATCHING IT CLIMB rather than by arithmetic, and a chunk is what
  * the transfer moves -- so "14 of 112" is already in the unit RANGES and CHUNKS will speak. */
+/* --- THE STATUS KEY SPACE, in blocks, because a group that grows must grow somewhere --------
+       0x00..0x10   the node itself (uptime, heap, reason, tables, image, persist)
+       0x11..0x3F   CONTENT. The nine volume scalars are 0x11..0x19; 0x1A..0x3F is content's own
+                    room, which the transfer half will want (active transfers, retries, failures,
+                    bytes moved). 0x0D/0x0E are HOLES, not free: they were CONTENT_COUNT and
+                    CONTENT_ENTRY, the per-object table §15 step 4 retired, and a node on old
+                    firmware still sends them.
+       0x40..0x7F   the mesh
+       0x80..0xFF   PROPRIETARY, a vendor's own, named by no keydef here -- see
+                    IOTDATA_NODE_STATUS_KEYS_PROPRIETARY below.
+   Content's block was NOT documented until 2026-12-02 and its keys sit immediately after the
+   node's, which is how 0x11 came to be allocated with no room reserved behind it. The numbers do
+   not move -- that would be a wire change for every deployed node -- so the block is drawn where
+   they already are. */
+
 #define IOTDATA_NODE_STATUS_CONTENT_OBJECTS           0x11 /* u8 objects this node KNOWS of -- the items scope's population */
 #define IOTDATA_NODE_STATUS_CONTENT_COMPLETE          0x12 /* u8 of those, how many are whole                 */
 #define IOTDATA_NODE_STATUS_CONTENT_MANIFESTS         0x13 /* u8 rows in the offers table: what it can DESCRIBE */
@@ -1584,6 +1603,16 @@ typedef struct {
     const char *name;
 } iotdata_node_keydef_t;
 
+/* ONE ROW, FOR AN APPLICATION-CONTRIBUTED KEY LIST. The X-macro the application writes takes this
+   as its argument, exactly as a config ENTRIES list takes its own row macro. */
+#define IOTDATA_NODE_KEYDEF_ROW(k, w, n) { (k), (w), (n) },
+#define IOTDATA_NODE_KEYDEF_ASSERT_PROPRIETARY(k, w, n) _Static_assert((k) >= 0x80, "a PROPRIETARY status key must have its high bit set (0x80..0xFF): " n);
+
+/* Nothing, unless the application says otherwise before including this header. */
+#ifndef IOTDATA_NODE_STATUS_KEYS_PROPRIETARY
+#define IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(X)
+#endif
+
 static const iotdata_node_keydef_t iotdata_node_tlv_keys_receive[] = {
     { IOTDATA_NODE_RECEIVE_DURATION_S, 2, "duration-s" },
     { IOTDATA_NODE_RECEIVE_TYPES, 2, "types" },
@@ -1652,7 +1681,23 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_status[] = {
     { IOTDATA_NODE_STATUS_MESH_DUPLICATES, 4, "mesh_duplicates" },
     { IOTDATA_NODE_STATUS_MESH_PEERS_COUNT, 1, "mesh_peers_count" },
     { IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY, IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY_SIZE, "mesh_peer" },
+    /* AND THE VENDOR'S OWN, IF THERE ARE ANY. An application that defines
+       IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(X) before including this header gets its rows here, so a
+       proprietary key RENDERS -- by name, with a width -- on the node that sends it and on the
+       gateway that reads it. Both sides must define it; a reader that does not simply skips the key,
+       which is what the 0x80 half means.
+
+       COMPILE TIME AND NOT AN ATTACH, deliberately: this header holds eight const tables and NO
+       mutable state, and a registration pointer would have made it the first. It is also config's
+       own shape -- define the X-macro, include the header, the table expands -- so there is one
+       mechanism in this tree for "the application contributes rows", not two. */
+    IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(IOTDATA_NODE_KEYDEF_ROW)
 };
+
+/* AND THE 0x80 RULE IS ENFORCED, not just written down: the same list expands a second time into
+   static assertions. A vendor who numbers a key in the system half is told at compile time, on the
+   row, rather than discovering it when a system key is added underneath theirs. */
+IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(IOTDATA_NODE_KEYDEF_ASSERT_PROPRIETARY)
 
 /* Empty: the system half is reserved and unassigned, and a device's own settings are proprietary
    keys, which a keydef does not name. See the CONFIG key space above. */
@@ -1894,6 +1939,41 @@ static inline int iotdata_node_tlv_key_from_name(const uint8_t type, const char 
 /* DOES THIS SELECTION ADMIT THIS KEY? The one question an encoder asks, and the reason the answer
    for an EMPTY selection is YES: no selection means everything, so a builder that is not answering
    a qualified request is written exactly as it was before there were any. */
+/* ONE APPEND INTO A CALLER'S BUFFER, which every STATUS group RENDERER spells as a local `_ADD'.
+   Same reasoning as the gate below and the same shape: explicit arguments so it captures nothing,
+   aliased locally so a field list reads as a field list. It clamps rather than truncating blind --
+   snprintf returns what it WOULD have written, so advancing by that walks the cursor past the end
+   and every later append gets a negative length. Three renderers share it (node, mesh, content) and
+   a vendor group would be the fourth; a copy per header would be four copies of one rule. */
+#define IOTDATA_NODE_STR_APPEND(out_, size_, at_, ...) \
+    do { \
+        const int _w = snprintf((out_) + (at_), (size_) - (at_), __VA_ARGS__); \
+        if (_w > 0) \
+            (at_) += ((size_t)_w < (size_) - (at_)) ? (size_t)_w : (size_) - (at_) -1u; \
+    } while (0)
+
+/* ONE GATE PER FIELD, which every STATUS group encoder spells as a local `_ADD'. The LOGIC lives
+   here, once, because the groups are three headers now (node, mesh, content) and a vendor's own
+   makes four: a copy per header would be four copies of one rule. The arguments are explicit so
+   this macro captures nothing from its call site; each group header then aliases it to a two-token
+   `_ADD(fn, key, value)' and undefines the alias, which is what keeps a field list readable as a
+   field list. An EMPTY key selection admits everything -- see iotdata_node_select_has_key below --
+   so a scope-only request, which is every rule the scheduler projects, is unaffected. */
+#define IOTDATA_NODE_KVR_ADD_SELECTED(kv_, sel_, sellen_, fn_, key_, ...) \
+    do { \
+        if (iotdata_node_select_has_key((sel_), (sellen_), (key_))) \
+            iotdata_kvr_add_##fn_((kv_), (key_), __VA_ARGS__); \
+    } while (0)
+#define IOTDATA_NODE_KVR_ADD_SELECTED_ON_CONDITION(kv_, sel_, sellen_, cond_, fn_, key_, ...) \
+    do { \
+        if ((cond_) && iotdata_node_select_has_key((sel_), (sellen_), (key_))) \
+            iotdata_kvr_add_##fn_((kv_), (key_), __VA_ARGS__); \
+    } while (0)
+#define IOTDATA_NODE_KVR_ADD(kv_, fn_, key_, ...) \
+    do { \
+        iotdata_kvr_add_##fn_((kv_), (key_), __VA_ARGS__); \
+    } while (0)
+
 static inline bool iotdata_node_select_has_key(const uint8_t *const sel, const size_t sellen, const uint8_t key) {
     if (sel == NULL || sellen == 0u)
         return true;

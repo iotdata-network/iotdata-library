@@ -260,6 +260,9 @@ static inline bool iotdata_kvr_add_str(iotdata_kvr_t *const kv, const uint8_t ke
     }
     return iotdata_kvr_add(kv, key, s, (uint8_t)n);
 }
+static inline bool iotdata_kvr_add_buf(iotdata_kvr_t *const kv, const uint8_t key, const uint8_t *const val, const uint8_t vlen) {
+    return iotdata_kvr_add(kv, key, val, vlen);
+}
 
 /* --- kvr: walk ----------------------------------------------------------- */
 
