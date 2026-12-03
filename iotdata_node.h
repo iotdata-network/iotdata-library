@@ -2358,6 +2358,17 @@ static inline void iotdata_node_receive_decode(const uint8_t *const kv, const si
    A zero delay is the ordinary case and says nothing BECAUSE it has nothing to say: the window is
    open now, which is what a reader of an absent key already concludes. The same is true of either
    mask: no bits set is no restriction, so the key does not go. */
+/* THE ADVERT'S WORST CASE, STATED RATHER THAN GUESSED. Every kvr entry is key + len + value, so
+   duration, types and kinds are 4 bytes each (u16) and delay is 6 (u32): 18 with all four present.
+   Worth a name because the staging buffer in iotdata_node_receive_append() was `uint8_t kv[16]`
+   under a comment that read "duration 4 + types 6 + delay 6: all three fit, so the advert cannot
+   truncate" -- which forgot `kinds` and sized two of the three wrongly. It cannot truncate TODAY
+   only because that caller passes types=0 and delay=0; the day a narrowed node also stated a delay
+   it would have overflowed, and an overflow here returns 0, which encodes as an EMPTY advert that
+   a holder reads as "listening, for anything, for a period I am not stating". A silent widening of
+   the very thing being narrowed. */
+#define IOTDATA_NODE_RECEIVE_BUILD_MAX 18u
+
 static inline size_t iotdata_node_receive_build(uint8_t *const buf, const size_t size, const uint16_t duration_s, const uint16_t types, const uint16_t kinds, const uint32_t delay_s) {
     iotdata_kvr_t kv;
     iotdata_kvr_init(&kv, buf, size);
