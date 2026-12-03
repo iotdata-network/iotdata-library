@@ -84,9 +84,10 @@
  *     iotdata_node_config_encode_row()      one [id|type][value] record
  *     iotdata_node_config_decode_row()      one record back into the table
  *     iotdata_node_variant_encode()         the whole VARIANT value, paged
- *     iotdata_node_variant_encode_entry()   one variant's field list   } the pair the two
- *     iotdata_node_variant_encode_names()   one variant's labels       } VARIANT keys carry
- *     iotdata_node_variant_decode_entry()   how many slots one states
+ *     iotdata_node_variant_encode_ids()     one variant's field ids    } one per FLAVOUR,
+ *     iotdata_node_variant_encode_labels()  one variant's slot labels  } which is what a
+ *     iotdata_node_variant_encode_name()    one variant's own name     } VARIANT key selects
+ *     iotdata_node_variant_ids_count()      how many slots one states
  *
  * VARIANT is the one that shows why the suffix is not pedantry: its plain `_encode` is the TLV and
  * its plain `_decode` WAS the single entry, so one subject had the two levels on the same unmarked
@@ -204,20 +205,20 @@
  * is the key: see REQUEST (0x0A) AND CONTROL (0x03): THE SUBJECT IS THE KEY below.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_TLV_RECEIVE               0x00 /* when this node can be reached (see RECEIVE above)  */
-#define IOTDATA_NODE_TLV_VERSION               0x01 /* what this node IS: firmware, hardware, platform    */
-#define IOTDATA_NODE_TLV_VARIANT               0x02 /* which telemetry variant it is producing            */
-#define IOTDATA_NODE_TLV_STATUS                0x04 /* how it is DOING: uptime, restarts, supply, heap    */
-#define IOTDATA_NODE_TLV_CONFIG                0x05 /* settable operating parameters                      */
-#define IOTDATA_NODE_TLV_CONTROL               0x03 /* commands TO a node, and its command inventory      */
-#define IOTDATA_NODE_TLV_DIAGNOSTICS           0x06 /* recorded diagnostic data (blackbox)                */
-#define IOTDATA_NODE_TLV_CONTENT               0x07 /* bulk payload: firmware image, user data            */
-#define IOTDATA_NODE_TLV_DISCRIMINATOR         0x08 /* opaque bytes; a hash-changer                       */
-#define IOTDATA_NODE_TLV_SETTINGS              0x09 /* the PROTOCOL's own settings: read and write        */
-#define IOTDATA_NODE_TLV_REQUEST               0x0A /* questions TO a node, and what it may be ASKED      */
-#define IOTDATA_NODE_TLV_SYSTEM_LAST           IOTDATA_NODE_TLV_REQUEST
-#define IOTDATA_NODE_TLV_SYSTEM_COUNT          (IOTDATA_NODE_TLV_SYSTEM_LAST + 1)
-#define IOTDATA_NODE_TLV_NONE                  0xFF /* sentinal, not encodeable */
+#define IOTDATA_NODE_TLV_RECEIVE                       0x00 /* when this node can be reached (see RECEIVE above)  */
+#define IOTDATA_NODE_TLV_VERSION                       0x01 /* what this node IS: firmware, hardware, platform    */
+#define IOTDATA_NODE_TLV_VARIANT                       0x02 /* which telemetry variant it is producing            */
+#define IOTDATA_NODE_TLV_STATUS                        0x04 /* how it is DOING: uptime, restarts, supply, heap    */
+#define IOTDATA_NODE_TLV_CONFIG                        0x05 /* settable operating parameters                      */
+#define IOTDATA_NODE_TLV_CONTROL                       0x03 /* commands TO a node, and its command inventory      */
+#define IOTDATA_NODE_TLV_DIAGNOSTICS                   0x06 /* recorded diagnostic data (blackbox)                */
+#define IOTDATA_NODE_TLV_CONTENT                       0x07 /* bulk payload: firmware image, user data            */
+#define IOTDATA_NODE_TLV_DISCRIMINATOR                 0x08 /* opaque bytes; a hash-changer                       */
+#define IOTDATA_NODE_TLV_SETTINGS                      0x09 /* the PROTOCOL's own settings: read and write        */
+#define IOTDATA_NODE_TLV_REQUEST                       0x0A /* questions TO a node, and what it may be ASKED      */
+#define IOTDATA_NODE_TLV_SYSTEM_LAST                   IOTDATA_NODE_TLV_REQUEST
+#define IOTDATA_NODE_TLV_SYSTEM_COUNT                  (IOTDATA_NODE_TLV_SYSTEM_LAST + 1)
+#define IOTDATA_NODE_TLV_NONE                          0xFF /* sentinal, not encodeable */
 
 /* -------------------------------------------------------------------------
  * RECEIVE keys (0x00)
@@ -234,21 +235,21 @@
  * because a countdown to a window has to resolve at least as finely as the window it precedes.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_RECEIVE_DURATION_S        0x00 /* u16 seconds the receiver stays on                 */
+#define IOTDATA_NODE_RECEIVE_DURATION_S                0x00 /* u16 seconds the receiver stays on                 */
 /* u16 bitmask, bit N = "I accept SYSTEM TLV type N". It was a u32 documented over the whole TLV
    space, which ends at IOTDATA_TLV_TYPE_MAX = 63 -- so types 32..63 had no bit and the field's width
    disagreed with the space it addressed. Narrowed rather than widened, because the set worth
    narrowing a window to is the system set: 16 bits cover 0x00..0x0F against a system space that ends
    at 0x0A, and a proprietary type is not something a holder can reason about anyway. Nothing ever
    set it, so no frame on the air carried it and the width cost nothing to change. */
-#define IOTDATA_NODE_RECEIVE_TYPES             0x01 /* u16 bitmask, bit N = "I accept system TLV type N" */
+#define IOTDATA_NODE_RECEIVE_TYPES                     0x01 /* u16 bitmask, bit N = "I accept system TLV type N" */
 /* FUTURE IMPLEMENTATION, and the state of it is written down rather than left to be rediscovered:
    the codec is complete at both ends, NO PRODUCER states a delay (iotdata_node_receive_append()
    passes 0), and a holder records the opening INSTANT but arms no timer for it -- so a delayed
    window is HELD rather than mis-delivered, and costs a delivery rather than earning one. The
    missing half is the trigger. Specified in NOTES_NODE §3.1, which also keeps the reason a delay is
    an ANNOUNCEMENT and not a setting. */
-#define IOTDATA_NODE_RECEIVE_DELAY_S           0x02 /* u32 seconds until it opens; absent = 0 = now      */
+#define IOTDATA_NODE_RECEIVE_DELAY_S                   0x02 /* u32 seconds until it opens; absent = 0 = now      */
 /* WHAT THE WINDOW IS FOR, at the granularity that matters: a u16 bitmask over CONTENT's KIND
  * vocabulary (IOTDATA_CONTENT_KIND_*), bit N = "I accept kind N". 0 narrows nothing.
  *
@@ -268,7 +269,7 @@
  * belong with the content transfer: a relay or gateway withholding manifests and content outside
  * the mask, and a receiver screening what arrives anyway. Both want MANIFEST to state an object's
  * kind, which it does not yet -- noted in NOTES_CONTENT. */
-#define IOTDATA_NODE_RECEIVE_KINDS             0x03 /* u16 bitmask, bit N = "I accept content kind N"    */
+#define IOTDATA_NODE_RECEIVE_KINDS                     0x03 /* u16 bitmask, bit N = "I accept content kind N"    */
 
 /* WHAT AN OBJECT IS FOR, which is a different question from what it is WRAPPED IN: the type nibble
  * above says binary / bsdiff / tarball / zipfile, and a KIND says firmware / coredump / snapshot /
@@ -284,15 +285,15 @@
  * carries one, so nothing can SCREEN by kind yet -- see the note by IOTDATA_NODE_RECEIVE_KINDS. The
  * vocabulary is defined first because the mask that selects over it is what a node advertises, and
  * a mask whose values mean nothing agreed is worse than no mask. */
-#define IOTDATA_CONTENT_KIND_FIRMWARE          0x0 /* an image to RUN: the OTA case, and the expensive one */
-#define IOTDATA_CONTENT_KIND_COREDUMP          0x1 /* what a node left behind when it crashed  */
-#define IOTDATA_CONTENT_KIND_SNAPSHOT          0x2 /* a reading set or a log extract: data     */
-#define IOTDATA_CONTENT_KIND_THUMBNAIL         0x3 /* something to LOOK at: the cheap, frequent case */
-#define IOTDATA_CONTENT_KIND_MAX               0x0F
-#define IOTDATA_CONTENT_KIND_BIT(k)            ((uint16_t)(1u << ((uint8_t)(k) & (uint8_t)IOTDATA_CONTENT_KIND_MAX)))
-#define IOTDATA_CONTENT_KINDS_ANY              0x0000u /* a mask that narrows nothing: the default everywhere */
+#define IOTDATA_CONTENT_KIND_FIRMWARE                  0x0 /* an image to RUN: the OTA case, and the expensive one */
+#define IOTDATA_CONTENT_KIND_COREDUMP                  0x1 /* what a node left behind when it crashed  */
+#define IOTDATA_CONTENT_KIND_SNAPSHOT                  0x2 /* a reading set or a log extract: data     */
+#define IOTDATA_CONTENT_KIND_THUMBNAIL                 0x3 /* something to LOOK at: the cheap, frequent case */
+#define IOTDATA_CONTENT_KIND_MAX                       0x0F
+#define IOTDATA_CONTENT_KIND_BIT(k)                    ((uint16_t)(1u << ((uint8_t)(k) & (uint8_t)IOTDATA_CONTENT_KIND_MAX)))
+#define IOTDATA_CONTENT_KINDS_ANY                      0x0000u /* a mask that narrows nothing: the default everywhere */
 
-#define IOTDATA_NODE_RECEIVE_DELAY_S_MAX       (2u * 24u * 60u * 60u) /* safety measure */
+#define IOTDATA_NODE_RECEIVE_DELAY_S_MAX               (2u * 24u * 60u * 60u) /* safety measure */
 
 /* -------------------------------------------------------------------------
  * VERSION keys (0x01)
@@ -359,13 +360,13 @@
  * encoding. An application should not assemble these itself.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_VERSION_HARDWARE          0x00 /* "board/arch"                                   */
-#define IOTDATA_NODE_VERSION_FIRMWARE          0x01 /* "stack[+low]": what runs beneath the app       */
-#define IOTDATA_NODE_VERSION_SOFTWARE          0x02 /* "app/semver/stamp"                             */
-#define IOTDATA_NODE_VERSION_SERIAL            0x03 /* stable per-device id, never a removable NIC    */
-#define IOTDATA_NODE_VERSION_CAPABILITIES      0x04 /* 16-bit entries: [key:4][mask:12], big-endian   */
-#define IOTDATA_NODE_VERSION_IMAGE             0x05 /* 16 RAW BYTES: the running image's hash         */
-#define IOTDATA_NODE_VERSION_IMAGE_BYTES       16
+#define IOTDATA_NODE_VERSION_HARDWARE                  0x00 /* "board/arch"                                   */
+#define IOTDATA_NODE_VERSION_FIRMWARE                  0x01 /* "stack[+low]": what runs beneath the app       */
+#define IOTDATA_NODE_VERSION_SOFTWARE                  0x02 /* "app/semver/stamp"                             */
+#define IOTDATA_NODE_VERSION_SERIAL                    0x03 /* stable per-device id, never a removable NIC    */
+#define IOTDATA_NODE_VERSION_CAPABILITIES              0x04 /* 16-bit entries: [key:4][mask:12], big-endian   */
+#define IOTDATA_NODE_VERSION_IMAGE                     0x05 /* 16 RAW BYTES: the running image's hash         */
+#define IOTDATA_NODE_VERSION_IMAGE_BYTES               16
 
 /* -------------------------------------------------------------------------
  * VARIANT keys (0x02)
@@ -377,43 +378,79 @@
  * the same thing everywhere. This TLV translates one node's local numbering into global terms, so
  * a decoder that has never met this node can read its telemetry.
  *
- * TWO KEYS, EACH REPEATED ONCE PER VARIANT:
+ * THE KEY IS [ FLAVOUR : 3 ][ VARIANT : 4 ], AND THE HIGH BIT IS THE IMPLEMENTER'S:
  *
- *   ENTRY  [ variant:u8 ][ field id:u16 ] *      what a decoder needs
- *   NAMES  [ variant:u8 ][ name NUL ] [ name NUL ] *   what a PERSON needs
+ *   0x00 | v   IDS     [ field id:u16 ] *        what a DECODER needs
+ *   0x10 | v   LABELS  [ field name NUL ] *      what a PERSON needs, per slot
+ *   0x20 | v   NAME    [ variant name NUL ]      what a PERSON needs, for the variant itself
+ *   0x30..0x70           five flavours free
+ *   0x80 | ..            the same split again, the implementer's
  *
- * The key used to BE the variant number, which was neat and spent the whole key space on one
- * thing -- leaving nowhere to put anything else about a variant. Carrying the number in the value
- * costs one byte and buys the second key.
+ * THIS IS THE THIRD SHAPE AND THE REASON IS WORTH KEEPING, because the second was chosen for a
+ * good reason that turned out to be the wrong trade. The key USED to be the variant number, which
+ * spent the whole key space on one thing and left nowhere to say anything else about a variant. So
+ * the number moved into the VALUE and the key became ENTRY/NAMES -- two keys, each repeated once
+ * per variant, which bought the second aspect at one byte per pair. What that cost was not
+ * obvious until VARIANT came up for testing: WITH THE NUMBER IN THE VALUE, A REQUEST CANNOT NAME A
+ * VARIANT. A selection is a list of KEYS (see A SELECTION IS A LIST OF KEYS below), so "just
+ * variant 3" was unsayable, and so was "variant 3's labels" -- a node with nine variants had to
+ * send all nine or none. Splitting the key into a flavour and an index says both, and the value
+ * loses its prefix byte because THE KEY ALREADY SAYS WHICH VARIANT. That is the same correction
+ * REQUEST and CONTROL made when they dropped their fixed keys: a byte that repeats the key is a
+ * constant, not a discriminator.
+ *
+ * WHY THREE FLAVOURS AND NOT TWO. NAMES used to be the variant's own name followed by one per
+ * slot, so the cheapest useful question -- "what do you call your variants?" -- could only be
+ * asked by also fetching every field label, which is the bulk of the payload. They are now
+ * separate keys, and NAME is a few bytes.
+ *
+ * VARIANT 15 IS THE WILDCARD, and it is free because the protocol already excludes it:
+ * IOTDATA_VARIANT_MAX is 14 and 15 is the mesh variant, which carries no telemetry and never
+ * appears. So 0x0F is "IDS for every variant I produce", 0x1F every LABELS, 0x2F every NAME. This
+ * is not a convenience: A RULE'S SCOPE IS A KEY WINDOW, [base:u8][mask:u8], which spans eight keys
+ * -- so without a wildcard no rule could say "ids for every variant" at all, and the at-startup
+ * rule every node ships with would have had no way to mean what it means. The wildcard is asked
+ * FOR, never answered WITH: a reply always names a concrete variant, so a receiver never has to
+ * resolve it.
+ *
+ *   request(VARIANT)                   -> EVERYTHING: every flavour of every variant
+ *   request(VARIANT, 0x0F)             -> every variant's ids, and nothing else
+ *   request(VARIANT, 0x03)             -> variant 3's ids, and nothing else
+ *   request(VARIANT, 0x03, 0x13, 0x23) -> everything about variant 3
+ *   request(VARIANT, 0x1F)             -> every variant's labels
+ *   rule scope base 0x0F mask 0x01     -> ids for every variant
+ *   rule scope mask 0                  -> the whole suite, labels and names included
+ *
+ * AN EMPTY SELECTION IS EVERYTHING, which is the general principle for every subject in this
+ * header and which VARIANT alone used to break -- see iotdata_node_variant_selected() below for
+ * why it broke it, why that defence is no longer needed, and what the change costs a startup
+ * burst. A caller that wants only the machine-readable half asks for 0x0F.
  *
  * Ids are POSITIONAL: index N is the field carried by presence slot N, and an unused slot in the
  * MIDDLE is IOTDATA_NODE_VARIANT_FIELD_NONE rather than skipped, because dropping it would shift
  * every slot after it. TRAILING empty slots ARE dropped -- nothing follows them to shift -- so a
- * slot beyond the value's length reads as NONE.
+ * slot beyond the value's length reads as NONE. LABELS are one per slot in the same order, and a
+ * label that does not fit is dropped from the TAIL the same way, so a reader takes an absent one
+ * as "not stated". They are DESCRIPTIVE and advisory: a decoder works from the ids alone, and
+ * nothing may depend on a label being present, spelled a particular way, or unique.
  *
- * NAMES are the variant's own name, then one per slot in the same order. They are DESCRIPTIVE and
- * advisory: a decoder works from the ids alone, and nothing may depend on a name being present,
- * spelled a particular way, or unique. A name that does not fit the value is dropped from the tail
- * the same way an empty slot is, so a reader takes an absent name as "not stated".
- *
- * NAMES ARE NOT SENT BY DEFAULT. An unqualified request answers with ENTRY alone, because the ids
- * are what make telemetry readable and the names are several times their size -- the same trade
- * STATUS makes when its default scope leaves out the tables. A caller that wants them asks:
- *
- *   request(VARIANT)                 -> ENTRY for every variant
- *   request(VARIANT, NAMES)          -> NAMES for every variant
- *   request(VARIANT, ENTRY, NAMES)   -> both
+ * A LABELS VALUE IS THE ONE THAT CAN OVERFLOW A FRAME ON ITS OWN. A variant may stated up to
+ * IOTDATA_MAX_DATA_FIELDS slots (27 here) and a value is at most IOTDATA_TLV_VALUE_MAX (246), so
+ * 27 labels averaging more than eight characters do not fit and the tail is silently dropped. That
+ * is the documented behaviour rather than a bug -- PARTIAL counts whole keys, and splitting one
+ * key's value across frames is the fragmentation this design exists to avoid -- but it means
+ * "ask for one variant's labels" can answer truthfully and incompletely, which a reader has no way
+ * to distinguish from a variant whose later slots are unnamed. Worth a test, not a redesign.
  *
  * A node with no telemetry variants at all, a gateway or a relay, sends the TLV EMPTY rather than
  * omitting it: "I produce none" is an answer. And a node reports what it PRODUCES, not what its
  * compiled-in tables let it DECODE -- a gateway holds the maps of every node it reads.
  *
- * Variant 15 never appears: it is the mesh variant and carries no telemetry.
- *
- * CHUNKING: a whole suite need not fit one packet, so a node emits as many as fit and conts in
- * the next. No fragmentation is needed, because each pair is self-contained: one either arrives
- * whole or arrives later, receiving one twice is harmless, and the receiver merges by variant id.
- * What tells a receiver it has them ALL is PARTIAL, which is why there is no manifest here.
+ * CHUNKING: a whole suite need not fit one packet, so a node emits as many keys as fit and conts
+ * in the next. No fragmentation is needed, because each pair is self-contained: one either arrives
+ * whole or arrives later, receiving one twice is harmless, and the receiver merges by the variant
+ * in the key. What tells a receiver it has them ALL is PARTIAL, which is why there is no manifest
+ * here.
  *
  * WHERE AN ID COMES FROM: iotdata_fields.h gives every field an IOTDATA_FIELD_ID_ of its own,
  * fixed and independent of what a build enabled, and iotdata_node_variant_field_id() below turns
@@ -429,15 +466,83 @@
  * belong with the generator work, where the whole set is visible at once.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_VARIANT_ENTRY             0x00 /* [variant:u8][field id:u16]*                        */
-#define IOTDATA_NODE_VARIANT_NAMES             0x01 /* [variant:u8][variant name NUL][field name NUL]*    */
+/* THE THREE FLAVOURS, which are the key's top three bits. A flavour is a base and never a bit
+   position: `0x10` is LABELS, not "bit 4", because the index occupies the low nibble beneath it. */
+#define IOTDATA_NODE_VARIANT_IDS                       0x00 /* [field id:u16]*        -- what a decoder needs  */
+#define IOTDATA_NODE_VARIANT_LABELS                    0x10 /* [field name NUL]*      -- per slot, advisory    */
+#define IOTDATA_NODE_VARIANT_NAME                      0x20 /* [variant name NUL]     -- the variant itself    */
+
+/* The two halves of a key. FLAVOUR_MASK is three bits wide, so the implementer's 0x80 is NOT part
+   of it: a proprietary flavour is 0x80 | flavour and masks back to its own base. */
+#define IOTDATA_NODE_VARIANT_FLAVOUR_MASK              0x70u
+#define IOTDATA_NODE_VARIANT_INDEX_MASK                0x0Fu
+/* Index 15, which no variant ever is: "every variant I produce", in a request or a rule only. */
+#define IOTDATA_NODE_VARIANT_INDEX_ALL                 0x0Fu
+
+/* WHAT A NODE ORIGINATES, as a bitmap over variants 0..14 -- bit 15 is unused because variant 15 is
+   the mesh control variant and carries no telemetry.
+ *
+ * THIS EXISTS BECAUSE HOLDING A MAP AND PRODUCING ITS TELEMETRY ARE DIFFERENT THINGS, and VARIANT
+ * reports the second. Until 2026-12-03 the builder reported every map the BUILD COMPILED, so a
+ * sensor that compiles the nine-variant weather_station suite to decode its neighbours advertised
+ * nine variants and produced one. A decoder is entitled to act on that: it is a wrong answer, not a
+ * generous one. The relay had been given a one-map build to work around it, which made its report
+ * accurate by narrowing what it could decode -- the wrong lever.
+ *
+ * A MASK OF 0 MEANS "I ORIGINATE NOTHING", which is a gateway, and is why iotdata_node_variant_
+ * encode_none() no longer exists: it was this. There is deliberately NO "everything I compiled"
+ * form any more, because that was never a meaningful answer. */
+#define IOTDATA_NODE_VARIANT_PRODUCES_NONE             ((uint16_t)0u)
+#define IOTDATA_NODE_VARIANT_BIT(variant_)             ((uint16_t)((uint16_t)1u << ((variant_) & IOTDATA_NODE_VARIANT_INDEX_MASK)))
+#define IOTDATA_NODE_VARIANT_PRODUCES(mask_, variant_) (((mask_) & IOTDATA_NODE_VARIANT_BIT(variant_)) != 0u)
+
+#define IOTDATA_NODE_VARIANT_KEY(flavour_, variant_)   ((uint8_t)(((flavour_) & (IOTDATA_NODE_VARIANT_FLAVOUR_MASK | 0x80u)) | ((variant_) & IOTDATA_NODE_VARIANT_INDEX_MASK)))
+
+static inline uint8_t iotdata_node_variant_key_flavour(const uint8_t key) {
+    return (uint8_t)(key & (IOTDATA_NODE_VARIANT_FLAVOUR_MASK | 0x80u));
+}
+static inline uint8_t iotdata_node_variant_key_index(const uint8_t key) {
+    return (uint8_t)(key & IOTDATA_NODE_VARIANT_INDEX_MASK);
+}
+/* A key that asks about every variant rather than one. Only ever read from a SELECTION: a report
+   names concrete variants, so nothing downstream of the builder has to handle it. */
+static inline bool iotdata_node_variant_key_is_all(const uint8_t key) {
+    return iotdata_node_variant_key_index(key) == IOTDATA_NODE_VARIANT_INDEX_ALL;
+}
+
+/* DOES THIS SELECTION WANT THIS FLAVOUR OF THIS VARIANT? The one place the wildcard is resolved,
+   and otherwise exactly iotdata_node_select_has_key's contract: AN EMPTY SELECTION ADMITS
+   EVERYTHING, here as everywhere else in this header.
+ *
+ * VARIANT USED TO BE THE EXCEPTION TO THAT RULE and is not any more (2026-12-03). An unqualified
+   request answered with ENTRY alone, on the reasoning that the text is several times the size of
+   the ids and nobody asking "your variant suite" wants a 2.4kbps channel filled with labels. The
+   reasoning was sound and the conclusion was still wrong, because it defended against a problem
+   the caller could not otherwise avoid: WITH THE NUMBER IN THE VALUE THERE WAS NO WAY TO ASK
+   NARROWLY, so a stingy default was the only protection available. Now that a selection can name a
+   flavour and a variant, the default follows the general principle and a caller that wants the
+   cheap half asks for it. One rule, one fewer thing to remember.
+ *
+ * WHAT IT COSTS, AND WHERE TO PAY IT: an unqualified request of a nine-variant node is now ids,
+   labels and names for all nine -- several frames, and PARTIAL's first real workout. A rule that
+   wants only the ids says so in its SCOPE (base 0x0F, mask 0x01), which is where a policy decision
+   belongs; it is no longer hidden in the meaning of silence. */
+static inline bool iotdata_node_variant_selected(const uint8_t *const sel, const size_t sellen, const uint8_t flavour, const uint8_t variant) {
+    if (sel && sellen > 0) {
+        for (size_t i = 0; i < sellen; i++)
+            if (iotdata_node_variant_key_flavour(sel[i]) == flavour && (iotdata_node_variant_key_is_all(sel[i]) || iotdata_node_variant_key_index(sel[i]) == variant))
+                return true;
+        return false;
+    }
+    return true;
+}
 
 /* All ones, the sentinel convention: a slot carrying nothing, and what a reader gets for any slot
    past the end of a value. */
 #define IOTDATA_NODE_VARIANT_FIELD_NONE        0xFFFFu
 /* The upper half of the id space is the implementer's, by the same rule as every other space. */
 #define IOTDATA_NODE_VARIANT_FIELD_PROPRIETARY 0x8000u
-/* Not a variant: what a malformed value reads as. Variant numbers are 0..14. */
+/* Not a variant: what a malformed selection byte reads as. Variant numbers are 0..14. */
 #define IOTDATA_NODE_VARIANT_NONE              0xFFu
 /* FIELD_NONE was defined again here, identically. A redefinition to the same value is legal, so
    nothing complained -- and it was one edit from being two different values that still compiled. */
@@ -778,10 +883,10 @@ static inline const char *iotdata_node_config_scope_str(const uint8_t scope) {
     return (scope == IOTDATA_NODE_CONFIG_SCOPE_WRITTEN) ? "written" : "all";
 }
 static inline bool iotdata_node_config_scope_is_name(const char *const s) {
-    return s != NULL && (strcmp(s, "all") == 0 || strcmp(s, "written") == 0);
+    return s && (!strcmp(s, "all") || !strcmp(s, "written"));
 }
 static inline uint8_t iotdata_node_config_scope_from_name(const char *const s) {
-    return (s != NULL && strcmp(s, "written") == 0) ? (uint8_t)IOTDATA_NODE_CONFIG_SCOPE_WRITTEN : (uint8_t)IOTDATA_NODE_CONFIG_SCOPE_ALL;
+    return (s && !strcmp(s, "written")) ? (uint8_t)IOTDATA_NODE_CONFIG_SCOPE_WRITTEN : (uint8_t)IOTDATA_NODE_CONFIG_SCOPE_ALL;
 }
 
 /* --- 0x00..0x3F  any node -------------------------------------------------------------------- */
@@ -1012,7 +1117,7 @@ static inline const iotdata_node_status_table_t *iotdata_node_status_table_of(co
 /* The width of a table's entry, or 0 if that key is not a table entry at all. */
 static inline uint8_t iotdata_node_status_entry_size(const uint8_t entry_key) {
     const iotdata_node_status_table_t *const t = iotdata_node_status_table_of(entry_key);
-    return (t != NULL) ? t->width : 0u;
+    return t ? t->width : 0u;
 }
 
 static inline void iotdata_node_entry_put_u8(uint8_t *const row, const size_t at, const uint8_t v) {
@@ -1329,8 +1434,10 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *   0x20..0x3E   the implementer's, in whichever of these shapes suits the subject
  *
  * A KEY WINDOW is [base:u8][mask:u8]: bit N of the low byte is key `base + N`, and a mask of 0 is
- * every key. An EMPTY selection is every element -- except VARIANT's, which is ENTRY alone, and
- * which is the one documented exception in the whole table.
+ * every key. An EMPTY selection is every element, with NO exceptions -- VARIANT was the one, and
+ * stopped being it on 2026-12-03 when its key gained a variant index to narrow by instead.
+ * VARIANT's keys are [flavour:3][variant:4], so a window addresses one flavour's variants: a base
+ * of 0x10 with a mask of 0b111 is the labels of variants 0, 1 and 2, and index 15 is all of them.
  *
  * DIAGNOSTICS TAKES NO SELECTION and is not an omission: its two keys are TYPE and DATA, and TYPE
  * is the HEADER that says what the DATA is. They are a framing pair rather than independent parts,
@@ -1540,9 +1647,7 @@ static inline const char *iotdata_node_trigger_str(const uint8_t trigger) {
    Spelling is forgiving in exactly the way every other name in this tree is: case does not matter
    and '-' and '_' are the same character. */
 static inline uint8_t iotdata_node_trigger_from_str(const char *const want) {
-    if (want == NULL)
-        return IOTDATA_NODE_TRIGGER_NONE;
-    for (uint8_t t = IOTDATA_NODE_TRIGGER_AT_STARTUP; t <= IOTDATA_NODE_TRIGGER_ON_EVENT; t++) {
+    for (uint8_t t = IOTDATA_NODE_TRIGGER_AT_STARTUP; want && t <= IOTDATA_NODE_TRIGGER_ON_EVENT; t++) {
         const char *a = iotdata_node_trigger_str(t), *b = want;
         while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
             a++, b++;
@@ -1605,7 +1710,7 @@ typedef struct {
 
 /* ONE ROW, FOR AN APPLICATION-CONTRIBUTED KEY LIST. The X-macro the application writes takes this
    as its argument, exactly as a config ENTRIES list takes its own row macro. */
-#define IOTDATA_NODE_KEYDEF_ROW(k, w, n) { (k), (w), (n) },
+#define IOTDATA_NODE_KEYDEF_ROW(k, w, n)                { (k), (w), (n) },
 #define IOTDATA_NODE_KEYDEF_ASSERT_PROPRIETARY(k, w, n) _Static_assert((k) >= 0x80, "a PROPRIETARY status key must have its high bit set (0x80..0xFF): " n);
 
 /* Nothing, unless the application says otherwise before including this header. */
@@ -1625,74 +1730,88 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_version[] = {
     { IOTDATA_NODE_VERSION_SERIAL, IOTDATA_NODE_WIDTH_VARIABLE, "serial" },     { IOTDATA_NODE_VERSION_CAPABILITIES, IOTDATA_NODE_WIDTH_VARIABLE, "capabilities" }, { IOTDATA_NODE_VERSION_IMAGE, IOTDATA_NODE_VERSION_IMAGE_BYTES, "image" },
 };
 
-/* One key per variant number, so this table is the variant space itself rather than a set of named
-   fields. 15 is absent: it is the mesh variant and carries no telemetry. */
+/* THREE ROWS FOR FORTY-FIVE KEYS, because a VARIANT key is [flavour:3][variant:4] and only the
+   FLAVOUR has a name -- the index is a number, which a renderer prints rather than looks up. So
+   the lookup canonicalises a key to its flavour first (__iotdata_node_tlv_key_canon), exactly as
+   REQUEST's and CONTROL's "table" is the subject list.
+ *
+ * EACH ROW'S KEY IS THE WILDCARD FORM, index 15, AND THAT IS THE POINT. The table is also the
+   vocabulary a WORD resolves through (see A SELECTION IS A LIST OF KEYS), so `vari labels` turns
+   into whatever is in this column -- and the useful meaning of a bare flavour word is "every
+   variant's labels", not "variant 0's". Keying the rows at the flavour BASE would have made the
+   two directions disagree silently: the word would have resolved to 0x10 and quietly asked about
+   one variant, which is a wrong answer rather than an error. So a row's key is flavour|ALL, and
+   canonicalising any key to flavour|ALL is the same operation as asking what flavour it is.
+ *
+ * The three names are the three JSON members the gateway already renders, which is not a
+   coincidence: the flavours were chosen to be the things a reader wants separately. `fields` also
+   retires the one word this vocabulary had that did not read like its meaning -- the ENTRY key was
+   spelt `variant`, so `vari variant` was the odd phrase the control suite complained about. */
 static const iotdata_node_keydef_t iotdata_node_tlv_keys_variant[] = {
-    { IOTDATA_NODE_VARIANT_ENTRY, IOTDATA_NODE_WIDTH_VARIABLE, "variant" },
-    { IOTDATA_NODE_VARIANT_NAMES, IOTDATA_NODE_WIDTH_VARIABLE, "names" },
+    { IOTDATA_NODE_VARIANT_KEY(IOTDATA_NODE_VARIANT_IDS, IOTDATA_NODE_VARIANT_INDEX_ALL), IOTDATA_NODE_WIDTH_VARIABLE, "fields" },
+    { IOTDATA_NODE_VARIANT_KEY(IOTDATA_NODE_VARIANT_LABELS, IOTDATA_NODE_VARIANT_INDEX_ALL), IOTDATA_NODE_WIDTH_VARIABLE, "labels" },
+    { IOTDATA_NODE_VARIANT_KEY(IOTDATA_NODE_VARIANT_NAME, IOTDATA_NODE_VARIANT_INDEX_ALL), IOTDATA_NODE_WIDTH_VARIABLE, "name" },
 };
 
-static const iotdata_node_keydef_t iotdata_node_tlv_keys_status[] = {
-    { IOTDATA_NODE_STATUS_UPTIME_S, 4, "uptime_secs" },
-    { IOTDATA_NODE_STATUS_LIFETIME_S, 4, "lifetime_secs" },
-    { IOTDATA_NODE_STATUS_RESTARTS, 2, "restarts" },
-    { IOTDATA_NODE_STATUS_REASON, 1, "reason" },
-    { IOTDATA_NODE_STATUS_TEMPERATURE_C, 1, "temperature_c" },
-    { IOTDATA_NODE_STATUS_SUPPLY_MV, 2, "supply_mv" },
-    { IOTDATA_NODE_STATUS_HEAP_FREE_BYTES, 4, "heap_free_bytes" },
-    { IOTDATA_NODE_STATUS_HEAP_MIN_BYTES, 4, "heap_min_bytes" },
-    { IOTDATA_NODE_STATUS_ACTIVE_S, 4, "active_secs" },
-    { IOTDATA_NODE_STATUS_NODE_PEERS_COUNT, 1, "stations_count" },
-    { IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY, IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY_SIZE, "station" },
-    { IOTDATA_NODE_STATUS_FILTERS_COUNT, 1, "filters_count" },
-    { IOTDATA_NODE_STATUS_FILTERS_ENTRY, IOTDATA_NODE_STATUS_FILTERS_ENTRY_SIZE, "filter" },
-    /* the content VOLUME (§15), where a per-object table used to be */
-    { IOTDATA_NODE_STATUS_CONTENT_OBJECTS, 1, "content_objects" },
-    { IOTDATA_NODE_STATUS_CONTENT_COMPLETE, 1, "content_complete" },
-    { IOTDATA_NODE_STATUS_CONTENT_MANIFESTS, 1, "content_manifests" },
-    { IOTDATA_NODE_STATUS_CONTENT_BYTES_HELD, 4, "content_bytes_held" },
-    { IOTDATA_NODE_STATUS_CONTENT_CHUNKS_HELD, 4, "content_chunks_held" },
-    { IOTDATA_NODE_STATUS_CONTENT_CHUNKS_WANTED, 4, "content_chunks_wanted" },
-    { IOTDATA_NODE_STATUS_CONTENT_IDLE_AVG_S, 4, "content_idle_avg_secs" },
-    { IOTDATA_NODE_STATUS_CONTENT_SPACE_FREE_BYTES, 4, "content_space_free_bytes" },
-    { IOTDATA_NODE_STATUS_CONTENT_PERSISTENT, 1, "content_persistent" },
-    { IOTDATA_NODE_STATUS_IMAGE, 1, "image" },
-    /* ADDED WITH THE KEY AND NOT AFTER IT. This row was missed when PERSIST was defined, and the
-       key then existed on the wire with no name: the relay's own suite caught it the moment a
-       builder actually emitted one ("every key is a known one"), and until then no reader could
-       have named it either. A key without a keydef is a key nothing can render. */
-    { IOTDATA_NODE_STATUS_PERSIST, 1, "persist" },
-    /* the mesh (0x40..0x7F) -- absent on a node that does not run one */
-    { IOTDATA_NODE_STATUS_MESH_STATE, 1, "mesh_state" },
-    { IOTDATA_NODE_STATUS_MESH_PARENT, 2, "mesh_parent" },
-    { IOTDATA_NODE_STATUS_MESH_COST, 1, "mesh_cost" },
-    { IOTDATA_NODE_STATUS_MESH_GENERATION, 2, "mesh_generation" },
-    { IOTDATA_NODE_STATUS_MESH_PARENT_RSSI_DBM, 1, "mesh_parent_rssi_dbm" },
-    { IOTDATA_NODE_STATUS_MESH_ACCEPTING, 1, "mesh_accepting" },
-    { IOTDATA_NODE_STATUS_MESH_BEACON_RX, 4, "mesh_beacon_rx" },
-    { IOTDATA_NODE_STATUS_MESH_BEACON_TX, 4, "mesh_beacon_tx" },
-    { IOTDATA_NODE_STATUS_MESH_PEER_NEW, 4, "mesh_peer_new" },
-    { IOTDATA_NODE_STATUS_MESH_REPARENT, 4, "mesh_reparent" },
-    { IOTDATA_NODE_STATUS_MESH_FAILOVER, 4, "mesh_failover" },
-    { IOTDATA_NODE_STATUS_MESH_ORPHAN, 4, "mesh_orphan" },
-    { IOTDATA_NODE_STATUS_MESH_RERR_RX, 4, "mesh_rerr_rx" },
-    { IOTDATA_NODE_STATUS_MESH_RERR_TX, 4, "mesh_rerr_tx" },
-    { IOTDATA_NODE_STATUS_MESH_FORWARDS, 4, "mesh_forwards" },
-    { IOTDATA_NODE_STATUS_MESH_DUPLICATES, 4, "mesh_duplicates" },
-    { IOTDATA_NODE_STATUS_MESH_PEERS_COUNT, 1, "mesh_peers_count" },
-    { IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY, IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY_SIZE, "mesh_peer" },
-    /* AND THE VENDOR'S OWN, IF THERE ARE ANY. An application that defines
-       IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(X) before including this header gets its rows here, so a
-       proprietary key RENDERS -- by name, with a width -- on the node that sends it and on the
-       gateway that reads it. Both sides must define it; a reader that does not simply skips the key,
-       which is what the 0x80 half means.
+static const iotdata_node_keydef_t iotdata_node_tlv_keys_status[] = { { IOTDATA_NODE_STATUS_UPTIME_S, 4, "uptime_secs" },
+                                                                      { IOTDATA_NODE_STATUS_LIFETIME_S, 4, "lifetime_secs" },
+                                                                      { IOTDATA_NODE_STATUS_RESTARTS, 2, "restarts" },
+                                                                      { IOTDATA_NODE_STATUS_REASON, 1, "reason" },
+                                                                      { IOTDATA_NODE_STATUS_TEMPERATURE_C, 1, "temperature_c" },
+                                                                      { IOTDATA_NODE_STATUS_SUPPLY_MV, 2, "supply_mv" },
+                                                                      { IOTDATA_NODE_STATUS_HEAP_FREE_BYTES, 4, "heap_free_bytes" },
+                                                                      { IOTDATA_NODE_STATUS_HEAP_MIN_BYTES, 4, "heap_min_bytes" },
+                                                                      { IOTDATA_NODE_STATUS_ACTIVE_S, 4, "active_secs" },
+                                                                      { IOTDATA_NODE_STATUS_NODE_PEERS_COUNT, 1, "stations_count" },
+                                                                      { IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY, IOTDATA_NODE_STATUS_NODE_PEERS_ENTRY_SIZE, "station" },
+                                                                      { IOTDATA_NODE_STATUS_FILTERS_COUNT, 1, "filters_count" },
+                                                                      { IOTDATA_NODE_STATUS_FILTERS_ENTRY, IOTDATA_NODE_STATUS_FILTERS_ENTRY_SIZE, "filter" },
+                                                                      /* the content VOLUME (§15), where a per-object table used to be */
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_OBJECTS, 1, "content_objects" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_COMPLETE, 1, "content_complete" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_MANIFESTS, 1, "content_manifests" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_BYTES_HELD, 4, "content_bytes_held" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_CHUNKS_HELD, 4, "content_chunks_held" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_CHUNKS_WANTED, 4, "content_chunks_wanted" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_IDLE_AVG_S, 4, "content_idle_avg_secs" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_SPACE_FREE_BYTES, 4, "content_space_free_bytes" },
+                                                                      { IOTDATA_NODE_STATUS_CONTENT_PERSISTENT, 1, "content_persistent" },
+                                                                      { IOTDATA_NODE_STATUS_IMAGE, 1, "image" },
+                                                                      /* ADDED WITH THE KEY AND NOT AFTER IT. This row was missed when PERSIST was defined, and the
+                                                                         key then existed on the wire with no name: the relay's own suite caught it the moment a
+                                                                         builder actually emitted one ("every key is a known one"), and until then no reader could
+                                                                         have named it either. A key without a keydef is a key nothing can render. */
+                                                                      { IOTDATA_NODE_STATUS_PERSIST, 1, "persist" },
+                                                                      /* the mesh (0x40..0x7F) -- absent on a node that does not run one */
+                                                                      { IOTDATA_NODE_STATUS_MESH_STATE, 1, "mesh_state" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_PARENT, 2, "mesh_parent" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_COST, 1, "mesh_cost" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_GENERATION, 2, "mesh_generation" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_PARENT_RSSI_DBM, 1, "mesh_parent_rssi_dbm" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_ACCEPTING, 1, "mesh_accepting" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_BEACON_RX, 4, "mesh_beacon_rx" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_BEACON_TX, 4, "mesh_beacon_tx" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_PEER_NEW, 4, "mesh_peer_new" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_REPARENT, 4, "mesh_reparent" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_FAILOVER, 4, "mesh_failover" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_ORPHAN, 4, "mesh_orphan" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_RERR_RX, 4, "mesh_rerr_rx" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_RERR_TX, 4, "mesh_rerr_tx" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_FORWARDS, 4, "mesh_forwards" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_DUPLICATES, 4, "mesh_duplicates" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_PEERS_COUNT, 1, "mesh_peers_count" },
+                                                                      { IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY, IOTDATA_NODE_STATUS_MESH_PEERS_ENTRY_SIZE, "mesh_peer" },
+                                                                      /* AND THE VENDOR'S OWN, IF THERE ARE ANY. An application that defines
+                                                                         IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(X) before including this header gets its rows here, so a
+                                                                         proprietary key RENDERS -- by name, with a width -- on the node that sends it and on the
+                                                                         gateway that reads it. Both sides must define it; a reader that does not simply skips the key,
+                                                                         which is what the 0x80 half means.
 
-       COMPILE TIME AND NOT AN ATTACH, deliberately: this header holds eight const tables and NO
-       mutable state, and a registration pointer would have made it the first. It is also config's
-       own shape -- define the X-macro, include the header, the table expands -- so there is one
-       mechanism in this tree for "the application contributes rows", not two. */
-    IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(IOTDATA_NODE_KEYDEF_ROW)
-};
+                                                                         COMPILE TIME AND NOT AN ATTACH, deliberately: this header holds eight const tables and NO
+                                                                         mutable state, and a registration pointer would have made it the first. It is also config's
+                                                                         own shape -- define the X-macro, include the header, the table expands -- so there is one
+                                                                         mechanism in this tree for "the application contributes rows", not two. */
+                                                                      IOTDATA_NODE_STATUS_KEYS_PROPRIETARY(IOTDATA_NODE_KEYDEF_ROW) };
 
 /* AND THE 0x80 RULE IS ENFORCED, not just written down: the same list expands a second time into
    static assertions. A vendor who numbers a key in the system half is told at compile time, on the
@@ -1754,17 +1873,16 @@ static inline const char *iotdata_node_tlv_name(const uint8_t type) {
    because a KEY name has to be matched exactly as forgivingly as a TYPE name -- a console types
    `vers node-peers` and a JSON request writes `node_peers`, and neither is a different question. */
 static inline bool _iotdata_node_name_same(const char *a, const char *b) {
-    if (a == NULL || b == NULL)
-        return false;
-    while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
-        a++, b++;
-    return *a == '\0' && *b == '\0';
+    if (a && b) {
+        while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
+            a++, b++;
+        return *a == '\0' && *b == '\0';
+    }
+    return false;
 }
 
 static inline int iotdata_node_tlv_from_name(const char *const want) {
-    if (want == NULL)
-        return -1;
-    for (uint8_t t = 0; t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++) {
+    for (uint8_t t = 0; want && t < IOTDATA_NODE_TLV_SYSTEM_COUNT; t++) {
         if (!iotdata_node_tlv_is_reportable(t))
             continue;
         if (_iotdata_node_name_same(iotdata_node_tlv_name(t), want))
@@ -1787,7 +1905,7 @@ static inline const char *iotdata_node_subject_name(const uint8_t subject) {
 }
 
 static inline int iotdata_node_subject_from_name(const char *const want) {
-    if (want == NULL)
+    if (!want)
         return -1;
     if (_iotdata_node_name_same("node", want))
         return (int)IOTDATA_NODE_SUBJECT_NODE;
@@ -1809,7 +1927,7 @@ static inline int iotdata_node_subject_from_name(const char *const want) {
 static inline const iotdata_node_keydef_t *iotdata_node_tlv_keys(const uint8_t type, size_t *count) {
 #define IOTDATA_NODE_KEYS_RET(tbl) \
     do { \
-        if (count != NULL) \
+        if (count) \
             *count = sizeof(tbl) / sizeof((tbl)[0]); \
         return (tbl); \
     } while (0)
@@ -1829,18 +1947,28 @@ static inline const iotdata_node_keydef_t *iotdata_node_tlv_keys(const uint8_t t
     case IOTDATA_NODE_TLV_DIAGNOSTICS:
         IOTDATA_NODE_KEYS_RET(iotdata_node_tlv_keys_diagnostics);
     default:
-        if (count != NULL)
+        if (count)
             *count = 0;
         return NULL;
     }
 #undef IOTDATA_NODE_KEYS_RET
 }
 
+/* THE KEY A TABLE IS ADDRESSED BY, which is the key itself for every subject but one. VARIANT
+   packs an index into the low nibble, so its table holds one row per FLAVOUR and the index is
+   masked off here -- in ONE place, so key_name() and key_width() cannot disagree about it, which
+   is the same reason iotdata_node_tlv_keys_by_subject() is a named predicate rather than a
+   condition written out twice. */
+static inline uint8_t __iotdata_node_tlv_key_canon(const uint8_t type, const uint8_t key) {
+    return (type == IOTDATA_NODE_TLV_VARIANT) ? (uint8_t)(iotdata_node_variant_key_flavour(key) | IOTDATA_NODE_VARIANT_INDEX_ALL) : key;
+}
+
 static inline const iotdata_node_keydef_t *__iotdata_node_tlv_keydef(const uint8_t type, const uint8_t key) {
     size_t n = 0;
     const iotdata_node_keydef_t *const tbl = iotdata_node_tlv_keys(type, &n);
-    for (size_t i = 0; tbl != NULL && i < n; i++)
-        if (tbl[i].key == key)
+    const uint8_t want = __iotdata_node_tlv_key_canon(type, key);
+    for (size_t i = 0; tbl && i < n; i++)
+        if (tbl[i].key == want)
             return &tbl[i];
     return NULL;
 }
@@ -1856,7 +1984,7 @@ static inline const char *iotdata_node_tlv_key_name(const uint8_t type, const ui
     if (iotdata_node_tlv_keys_by_subject(type))
         return iotdata_node_subject_name(key);
     const iotdata_node_keydef_t *const d = __iotdata_node_tlv_keydef(type, key);
-    return (d != NULL) ? d->name : NULL;
+    return d ? d->name : NULL;
 }
 
 /* EVERY SUBJECT KEY IS VARIABLE and says so rather than falling through to the default: a
@@ -1866,7 +1994,7 @@ static inline uint8_t iotdata_node_tlv_key_width(const uint8_t type, const uint8
     if (iotdata_node_tlv_keys_by_subject(type))
         return IOTDATA_NODE_WIDTH_VARIABLE;
     const iotdata_node_keydef_t *const d = __iotdata_node_tlv_keydef(type, key);
-    return (d != NULL) ? d->width : IOTDATA_NODE_WIDTH_VARIABLE;
+    return d ? d->width : IOTDATA_NODE_WIDTH_VARIABLE;
 }
 
 /* -------------------------------------------------------------------------
@@ -1896,8 +2024,16 @@ static inline uint8_t iotdata_node_tlv_key_width(const uint8_t type, const uint8
  * AND A RULE CARRIES A KEY WINDOW, because a rule's `scope` is a fixed u16 and cannot hold a list
  * -- so the window-to-list projection lives in the scheduler, where a rule becomes a request. The
  * window is [base:u8][mask:u8]: bit N of the low byte is key `base + N`, so a base of 0 makes bit
- * N key N, which is the convention VARIANT's WANT_ENTRY / WANT_NAMES were already written in
- * (`1u << IOTDATA_NODE_VARIANT_ENTRY`) and which stays literally true.
+ * N key N -- which is how every pre-window rule's mask keeps meaning what it meant.
+ *
+ * VARIANT IS NOW THE SUBJECT THAT SHOWS WHY THE BASE EARNS ITS BYTE. Its keys are
+ * [flavour:3][variant:4], 45 of them, so a zero-anchored mask would reach variants 0..7 of the ids
+ * flavour and nothing else -- not one label, not one name, and not variants 8..14 at all. With a
+ * base, one window says "the labels of variants 0, 1 and 2" (base 0x10, mask 0b111) or, pointed at
+ * index 15, "every variant's ids" (base 0x0F, mask 0x01), which is what the seeded startup rule
+ * uses. VARIANT's old WANT_ENTRY / WANT_NAMES masks were retired with the key split rather than
+ * redefined: `1u << KEY` worked only while the keys were 0 and 1, and a macro that still compiled
+ * would have meant something different.
  *
  * THE BASE IS WHAT MAKES IT GENERAL, and a bare mask is what made it not. Keys are halved
  * system/proprietary at bit 7, so a mask anchored at key 0 reaches keys 0..15 and no further --
@@ -1921,16 +2057,56 @@ static inline uint8_t iotdata_node_tlv_key_width(const uint8_t type, const uint8
 
 /* The key a NAME means, within one type's vocabulary, or -1 for a word that is not one of its
    keys. The spelling rule is _iotdata_node_name_same()'s, shared with the type names. */
+/* A VARIANT WORD MAY CARRY AN INDEX: `labels` is every variant's labels and `labels:3` is variant
+ * 3's. Added with the key split (2026-12-03), because otherwise the whole point of that split --
+ * "ask about one variant" -- was sayable only by a caller composing raw key bytes, which a console
+ * operator and a manager tool are not. A colon cannot collide with a key name, and the index is
+ * DECIMAL because the thing on the other side of it is a variant number an operator reads off a
+ * log line, not a bitfield.
+ *
+ * 15 IS REFUSED HERE even though it is a legal key: it is the wildcard, and the bare word already
+ * means that. `labels:15` would be a second spelling of `labels`, and two spellings of one thing is
+ * how a vocabulary starts disagreeing with itself. Returns -1, which the caller reports as an
+ * unknown word -- naming it, which is what makes a bench typo cost one command.
+ *
+ * Out-of-range (>14) is refused for the same reason it would be anywhere: a variant number is
+ * 0..14 and a key composed from 23 would silently address variant 7. */
+static inline int _iotdata_node_variant_key_from_name(const char *const want) {
+    const char *const colon = strchr(want, ':');
+    size_t n = 0;
+    const iotdata_node_keydef_t *const tbl = iotdata_node_tlv_keys(IOTDATA_NODE_TLV_VARIANT, &n);
+    const size_t head = colon ? (size_t)(colon - want) : strlen(want);
+    for (size_t i = 0; tbl && i < n; i++) {
+        if (tbl[i].name && strlen(tbl[i].name) == head && !strncmp(tbl[i].name, want, head)) {
+            if (!colon)
+                return (int)tbl[i].key; /* the bare word: this flavour of every variant */
+            unsigned v = 0;
+            const char *d = colon + 1;
+            if (*d == '\0')
+                return -1; /* `labels:` is not a question */
+            for (; *d != '\0'; d++) {
+                if (*d < '0' || *d > '9')
+                    return -1;
+                v = v * 10u + (unsigned)(*d - '0');
+                if (v > (unsigned)IOTDATA_VARIANT_MAX)
+                    return -1; /* includes 15, the wildcard, which the bare word already says */
+            }
+            return (int)IOTDATA_NODE_VARIANT_KEY(iotdata_node_variant_key_flavour(tbl[i].key), (uint8_t)v);
+        }
+    }
+    return -1;
+}
+
 static inline int iotdata_node_tlv_key_from_name(const uint8_t type, const char *const want) {
-    if (want == NULL || *want == '\0')
+    if (!want || *want == '\0')
         return -1;
-    if (iotdata_node_tlv_keys_by_subject(type))
+    else if (iotdata_node_tlv_keys_by_subject(type))
         return iotdata_node_subject_from_name(want);
+    else if (type == IOTDATA_NODE_TLV_VARIANT)
+        return _iotdata_node_variant_key_from_name(want);
     size_t n = 0;
     const iotdata_node_keydef_t *const tbl = iotdata_node_tlv_keys(type, &n);
-    if (tbl == NULL)
-        return -1;
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; tbl && i < n; i++)
         if (_iotdata_node_name_same(tbl[i].name, want))
             return (int)tbl[i].key;
     return -1;
@@ -1949,7 +2125,7 @@ static inline int iotdata_node_tlv_key_from_name(const uint8_t type, const char 
     do { \
         const int _w = snprintf((out_) + (at_), (size_) - (at_), __VA_ARGS__); \
         if (_w > 0) \
-            (at_) += ((size_t)_w < (size_) - (at_)) ? (size_t)_w : (size_) - (at_) -1u; \
+            (at_) += ((size_t)_w < (size_) - (at_)) ? (size_t)_w : (size_) - (at_) - 1u; \
     } while (0)
 
 /* ONE GATE PER FIELD, which every STATUS group encoder spells as a local `_ADD'. The LOGIC lives
@@ -1975,7 +2151,7 @@ static inline int iotdata_node_tlv_key_from_name(const uint8_t type, const char 
     } while (0)
 
 static inline bool iotdata_node_select_has_key(const uint8_t *const sel, const size_t sellen, const uint8_t key) {
-    if (sel == NULL || sellen == 0u)
+    if (!sel || sellen == 0)
         return true;
     for (size_t i = 0; i < sellen; i++)
         if (sel[i] == key)
@@ -1997,7 +2173,7 @@ static inline bool iotdata_node_select_has_key(const uint8_t *const sel, const s
    rather than guessing at the last byte: a truncated id is not a short id, and answering a
    half-read question would be worse than answering the unqualified one. */
 static inline bool iotdata_node_select_has_id16(const uint8_t *const sel, const size_t sellen, const uint16_t id) {
-    if (sel == NULL || sellen < 2u || (sellen % 2u) != 0u)
+    if (!sel || sellen < 2u || (sellen % 2u))
         return true;
     for (size_t i = 0; i + 1u < sellen; i += 2u)
         if ((uint16_t)(((uint16_t)sel[i] << 8) | sel[i + 1u]) == id)
@@ -2010,8 +2186,13 @@ static inline bool iotdata_node_select_has_id16(const uint8_t *const sel, const 
    keys this node does not carry is a request that was understood and has nothing to say, while an
    empty selection asking for everything and getting nothing is a node with nothing. */
 static inline bool iotdata_node_select_is_qualified(const uint8_t *const sel, const size_t sellen) {
-    return sel != NULL && sellen > 0u;
+    return sel && sellen > 0u;
 }
+
+/* COMPOSE A KEY WINDOW, so that a caller writing one into a rule's `scope` cannot get the order
+   wrong -- base HIGH and mask LOW, for the reason spelled out below. Added when the seeded VARIANT
+   rule needed one and the alternative was a magic 0x0F01 in another header. */
+#define IOTDATA_NODE_SCOPE_WINDOW(base_, mask_) ((uint16_t)(((uint16_t)(base_) << 8) | (uint16_t)((mask_) & 0xFFu)))
 
 /* A RULE'S SCOPE AS A SELECTION, for a subject whose parts ARE its keys: a KEY WINDOW, which is
  * [base:u8][mask:u8] big-endian -- bit N of the LOW byte is key `base + N`.
@@ -2051,10 +2232,8 @@ static inline bool iotdata_node_select_is_qualified(const uint8_t *const sel, co
  * reason nobody can see. */
 static inline uint8_t iotdata_node_select_from_key_window(const uint16_t window, uint8_t *const out, const uint8_t outmax) {
     const uint8_t base = (uint8_t)(window >> 8), mask = (uint8_t)window;
-    if (out == NULL || mask == 0u)
-        return 0u;
     uint8_t n = 0;
-    for (uint8_t i = 0; i < 8u; i++)
+    for (uint8_t i = 0; out && mask && i < 8u; i++)
         if (((mask >> i) & 1u) != 0u) {
             if (n >= outmax || (uint16_t)base + (uint16_t)i > 0xFFu)
                 return 0u;
@@ -2488,23 +2667,24 @@ typedef struct {
 
 /* The header every sub-kind starts with. Returns the length written, or 0. */
 static inline size_t iotdata_content_header_encode(uint8_t *const buf, const size_t size, const uint8_t kind, const uint8_t tag, const uint32_t id) {
-    if (buf == NULL || size < (size_t)IOTDATA_CONTENT_HEADER_SIZE || kind > 0x0Fu || tag > (uint8_t)IOTDATA_CONTENT_TAG_MAX || id > (uint32_t)IOTDATA_CONTENT_ID_MAX)
-        return 0;
-    buf[0] = (uint8_t)((uint8_t)(kind << 4) | tag);
-    iotdata_node_entry_put_u24(buf, 1, id);
-    return (size_t)IOTDATA_CONTENT_HEADER_SIZE;
+    if (buf && size >= (size_t)IOTDATA_CONTENT_HEADER_SIZE && kind <= 0x0Fu && tag <= (uint8_t)IOTDATA_CONTENT_TAG_MAX && id <= (uint32_t)IOTDATA_CONTENT_ID_MAX) {
+        buf[0] = (uint8_t)((uint8_t)(kind << 4) | tag);
+        iotdata_node_entry_put_u24(buf, 1, id);
+        return (size_t)IOTDATA_CONTENT_HEADER_SIZE;
+    }
+    return 0;
 }
 
 /* Read it back. Any out pointer may be NULL -- a reader switching on the sub-kind wants only that
    one, and asking for the id before it knows what it is looking at would be premature. */
 static inline bool iotdata_content_header_decode(const uint8_t *const val, const size_t vlen, uint8_t *const kind, uint8_t *const tag, uint32_t *const id) {
-    if (val == NULL || vlen < (size_t)IOTDATA_CONTENT_HEADER_SIZE)
+    if (!val || vlen < (size_t)IOTDATA_CONTENT_HEADER_SIZE)
         return false;
-    if (kind != NULL)
+    if (kind)
         *kind = (uint8_t)(val[0] >> 4);
-    if (tag != NULL)
+    if (tag)
         *tag = (uint8_t)(val[0] & 0x0Fu);
-    if (id != NULL)
+    if (id)
         *id = iotdata_node_entry_get_u24(val, 1);
     return true;
 }
@@ -2512,22 +2692,23 @@ static inline bool iotdata_content_header_decode(const uint8_t *const val, const
 /* One MANIFEST TLV's value. Returns the length written, or 0 if it does not fit -- a manifest is
    never truncated to fit, because a half-stated offer is not a smaller offer. */
 static inline size_t iotdata_content_manifest_encode(uint8_t *const buf, const size_t size, const iotdata_content_manifest_t *const m) {
-    if (buf == NULL || m == NULL)
-        return 0;
-    const char *const name = (m->name != NULL) ? m->name : "";
-    const size_t nlen = strlen(name), need = (size_t)IOTDATA_CONTENT_MANIFEST_SIZE + nlen;
-    if (need > size || m->size > (uint32_t)IOTDATA_CONTENT_SIZE_MAX || m->sig_id > (uint32_t)IOTDATA_CONTENT_ID_MAX)
-        return 0;
-    if (iotdata_content_header_encode(buf, size, (uint8_t)IOTDATA_CONTENT_MANIFEST, m->generation, m->id) == 0)
-        return 0;
-    iotdata_node_entry_put_u24(buf, 4, m->size);
-    iotdata_node_entry_put_u64(buf, 7, m->hash);
-    iotdata_node_entry_put_u24(buf, 15, m->sig_id);
-    iotdata_node_entry_put_u16(buf, 18, m->expiry_m);
-    iotdata_node_entry_put_u8(buf, 20, m->encoding);
-    memcpy(&buf[21], name, nlen);
-    buf[21 + nlen] = '\0';
-    return need;
+    if (buf && m) {
+        const char *const name = m->name ? m->name : "";
+        const size_t nlen = strlen(name), need = (size_t)IOTDATA_CONTENT_MANIFEST_SIZE + nlen;
+        if (need > size || m->size > (uint32_t)IOTDATA_CONTENT_SIZE_MAX || m->sig_id > (uint32_t)IOTDATA_CONTENT_ID_MAX)
+            return 0;
+        if (iotdata_content_header_encode(buf, size, (uint8_t)IOTDATA_CONTENT_MANIFEST, m->generation, m->id) == 0)
+            return 0;
+        iotdata_node_entry_put_u24(buf, 4, m->size);
+        iotdata_node_entry_put_u64(buf, 7, m->hash);
+        iotdata_node_entry_put_u24(buf, 15, m->sig_id);
+        iotdata_node_entry_put_u16(buf, 18, m->expiry_m);
+        iotdata_node_entry_put_u8(buf, 20, m->encoding);
+        memcpy(&buf[21], name, nlen);
+        buf[21 + nlen] = '\0';
+        return need;
+    }
+    return 0;
 }
 
 /* Read one back. A value LONGER than the manifest it states is accepted and its tail ignored:
@@ -2537,27 +2718,28 @@ static inline size_t iotdata_content_manifest_encode(uint8_t *const buf, const s
 static inline bool iotdata_content_manifest_decode(const uint8_t *const val, const size_t vlen, iotdata_content_manifest_t *const out) {
     uint8_t kind = 0, tag = 0;
     uint32_t id = 0;
-    if (out == NULL || !iotdata_content_header_decode(val, vlen, &kind, &tag, &id))
-        return false;
-    if (kind != (uint8_t)IOTDATA_CONTENT_MANIFEST || vlen < (size_t)IOTDATA_CONTENT_MANIFEST_SIZE)
-        return false;
-    /* THE TERMINATOR MUST FALL INSIDE THE VALUE, and finding it is the only scan here. A value
-       with no NUL from offset 21 on is not a manifest: there is no length field to consult for a
-       second opinion, which is precisely the property that choice was made for. */
-    size_t n = 21u;
-    while (n < vlen && val[n] != '\0')
-        n++;
-    if (n >= vlen)
-        return false;
-    out->id = id;
-    out->generation = tag;
-    out->size = iotdata_node_entry_get_u24(val, 4);
-    out->hash = iotdata_node_entry_get_u64(val, 7);
-    out->sig_id = iotdata_node_entry_get_u24(val, 15);
-    out->expiry_m = iotdata_node_entry_get_u16(val, 18);
-    out->encoding = val[20];
-    out->name = (const char *)&val[21];
-    return true;
+    if (out && iotdata_content_header_decode(val, vlen, &kind, &tag, &id)) {
+        if (kind == (uint8_t)IOTDATA_CONTENT_MANIFEST && vlen >= (size_t)IOTDATA_CONTENT_MANIFEST_SIZE) {
+            /* THE TERMINATOR MUST FALL INSIDE THE VALUE, and finding it is the only scan here. A value
+               with no NUL from offset 21 on is not a manifest: there is no length field to consult for a
+               second opinion, which is precisely the property that choice was made for. */
+            size_t n = 21u;
+            while (n < vlen && val[n] != '\0')
+                n++;
+            if (n < vlen) {
+                out->id = id;
+                out->generation = tag;
+                out->size = iotdata_node_entry_get_u24(val, 4);
+                out->hash = iotdata_node_entry_get_u64(val, 7);
+                out->sig_id = iotdata_node_entry_get_u24(val, 15);
+                out->expiry_m = iotdata_node_entry_get_u16(val, 18);
+                out->encoding = val[20];
+                out->name = (const char *)&val[21];
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /* How many 32-byte chunks an object of this many bytes occupies -- the final one is short whenever
@@ -2642,9 +2824,7 @@ static inline uint32_t iotdata_content_chunks_for(const uint32_t size) {
  */
 static inline uint8_t iotdata_content_inventory_select_count(const uint8_t *const sel, const size_t sellen) {
     uint8_t n = 0;
-    if (sel == NULL)
-        return 0u;
-    for (size_t at = 1u; at + 3u <= sellen; at += 3u)
+    for (size_t at = 1u; sel && at + 3u <= sellen; at += 3u)
         if (iotdata_node_entry_get_u24(sel, at) != (uint32_t)IOTDATA_CONTENT_INVENTORY_ALL)
             n++;
     return n;
@@ -2656,9 +2836,7 @@ static inline uint8_t iotdata_content_inventory_select_count(const uint8_t *cons
    would otherwise need on a device. A zero in the selection matches nothing, because no object has
    id 0. */
 static inline bool iotdata_content_inventory_select_has(const uint8_t *const sel, const size_t sellen, const uint32_t id) {
-    if (sel == NULL)
-        return false;
-    for (size_t at = 1u; at + 3u <= sellen; at += 3u)
+    for (size_t at = 1u; sel && at + 3u <= sellen; at += 3u)
         if (iotdata_node_entry_get_u24(sel, at) == id)
             return true;
     return false;
@@ -2686,7 +2864,7 @@ static inline uint32_t iotdata_content_inventory_select_header(const uint8_t *co
    exists because the library cannot see it, and because CONTENT's selection is the one that keeps
    going after that byte -- so the whole of its grammar belongs in one place. */
 static inline uint8_t iotdata_content_inventory_select_scope(const uint8_t *const sel, const size_t sellen) {
-    return (sel != NULL && sellen > 0u) ? sel[0] : (uint8_t)IOTDATA_NODE_CONTENT_SCOPE_ITEMS;
+    return (sel && sellen > 0u) ? sel[0] : (uint8_t)IOTDATA_NODE_CONTENT_SCOPE_ITEMS;
 }
 
 typedef struct {
@@ -2701,17 +2879,18 @@ typedef struct {
 /* One entry into `buf`. Returns the length written, or 0 -- a truncated entry is not a smaller
    entry, so it is refused rather than clipped, exactly as a manifest is. */
 static inline size_t iotdata_content_inventory_item_encode(uint8_t *const buf, const size_t size, const iotdata_content_inventory_item_t *const e) {
-    if (buf == NULL || e == NULL || size < (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE)
-        return 0;
-    if (e->id > (uint32_t)IOTDATA_CONTENT_ID_MAX || e->size > (uint32_t)IOTDATA_CONTENT_SIZE_MAX || e->held > (uint32_t)IOTDATA_CONTENT_SIZE_MAX)
-        return 0;
-    iotdata_node_entry_put_u24(buf, 0, e->id);
-    iotdata_node_entry_put_u8(buf, 3, e->state);
-    iotdata_node_entry_put_u8(buf, 4, e->flags);
-    iotdata_node_entry_put_u24(buf, 5, e->size);
-    iotdata_node_entry_put_u24(buf, 8, e->held);
-    iotdata_node_entry_put_u16(buf, 11, e->since_s);
-    return (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE;
+    if (buf && e && size >= (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE) {
+        if (e->id <= (uint32_t)IOTDATA_CONTENT_ID_MAX && e->size <= (uint32_t)IOTDATA_CONTENT_SIZE_MAX && e->held <= (uint32_t)IOTDATA_CONTENT_SIZE_MAX) {
+            iotdata_node_entry_put_u24(buf, 0, e->id);
+            iotdata_node_entry_put_u8(buf, 3, e->state);
+            iotdata_node_entry_put_u8(buf, 4, e->flags);
+            iotdata_node_entry_put_u24(buf, 5, e->size);
+            iotdata_node_entry_put_u24(buf, 8, e->held);
+            iotdata_node_entry_put_u16(buf, 11, e->since_s);
+            return (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE;
+        }
+    }
+    return 0;
 }
 
 /* Read item `index` back out of an ITEMS-scope value. The entries start after the shared header, so
@@ -2721,15 +2900,16 @@ static inline size_t iotdata_content_inventory_item_encode(uint8_t *const buf, c
    and not a guess. */
 static inline bool iotdata_content_inventory_item_decode(const uint8_t *const val, const size_t vlen, const uint8_t index, iotdata_content_inventory_item_t *const out) {
     const size_t at = (size_t)IOTDATA_CONTENT_HEADER_SIZE + (size_t)index * (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE;
-    if (val == NULL || out == NULL || at + (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE > vlen)
-        return false;
-    out->id = iotdata_node_entry_get_u24(val, at + 0);
-    out->state = val[at + 3];
-    out->flags = val[at + 4];
-    out->size = iotdata_node_entry_get_u24(val, at + 5);
-    out->held = iotdata_node_entry_get_u24(val, at + 8);
-    out->since_s = iotdata_node_entry_get_u16(val, at + 11);
-    return true;
+    if (val && out && at + (size_t)IOTDATA_CONTENT_INVENTORY_ITEM_SIZE <= vlen) {
+        out->id = iotdata_node_entry_get_u24(val, at + 0);
+        out->state = val[at + 3];
+        out->flags = val[at + 4];
+        out->size = iotdata_node_entry_get_u24(val, at + 5);
+        out->held = iotdata_node_entry_get_u24(val, at + 8);
+        out->since_s = iotdata_node_entry_get_u16(val, at + 11);
+        return true;
+    }
+    return false;
 }
 
 /* How many items an ITEMS-scope value carries. THE LENGTH IS THE ONLY INPUT, which is what makes
@@ -2762,15 +2942,16 @@ static inline uint8_t iotdata_content_inventory_item_capacity(const size_t room)
  * truncated listing as entries. A short page is the honest outcome, and PARTIAL already says
  * whether more was coming. */
 static inline bool iotdata_content_inventory_manifest_next(const uint8_t *const val, const size_t vlen, size_t *const cursor, iotdata_content_manifest_t *const out) {
-    if (val == NULL || cursor == NULL || out == NULL)
-        return false;
-    const size_t at = (*cursor == 0u) ? (size_t)IOTDATA_CONTENT_HEADER_SIZE : *cursor;
-    if (at >= vlen || !iotdata_content_manifest_decode(&val[at], vlen - at, out))
-        return false;
-    /* What that parse CONSUMED, which it does not return and which is derivable without a second
-       scan: the fixed part, the name it just pointed us at, and the NUL that ended it. */
-    *cursor = at + 21u + strlen(out->name) + 1u;
-    return true;
+    if (val && cursor && out) {
+        const size_t at = (*cursor == 0u) ? (size_t)IOTDATA_CONTENT_HEADER_SIZE : *cursor;
+        if (at < vlen && iotdata_content_manifest_decode(&val[at], vlen - at, out)) {
+            /* What that parse CONSUMED, which it does not return and which is derivable without a second
+               scan: the fixed part, the name it just pointed us at, and the NUL that ended it. */
+            *cursor = at + 21u + strlen(out->name) + 1u;
+            return true;
+        }
+    }
+    return false;
 }
 
 /* How many manifests a MANIFESTS-scope value carries -- by walking, because there is no other way
@@ -2819,7 +3000,7 @@ static inline const char *iotdata_node_content_scope_str(const uint8_t scope) {
  * sounds like out loud -- "what content have you got" -- while ITEMS is what the record is called,
  * the store's objects being the superset that includes the ones no manifest describes. */
 static inline uint8_t iotdata_node_content_scope_from_name(const char *const s) {
-    if (s != NULL && strcmp(s, "manifests") == 0)
+    if (s && !strcmp(s, "manifests"))
         return (uint8_t)IOTDATA_NODE_CONTENT_SCOPE_MANIFESTS;
     return (uint8_t)IOTDATA_NODE_CONTENT_SCOPE_ITEMS; /* NULL, "items", "content": the unqualified question */
 }
@@ -2827,7 +3008,7 @@ static inline uint8_t iotdata_node_content_scope_from_name(const char *const s) 
 /* Whether a word is one of ours at all, which a positional parser needs and a lenient resolver
    cannot tell it: without this, `cont wobble` would quietly ask for the items scope. */
 static inline bool iotdata_node_content_scope_is_valid(const char *const s) {
-    return s != NULL && (strcmp(s, "items") == 0 || strcmp(s, "content") == 0 || strcmp(s, "manifests") == 0);
+    return s && (!strcmp(s, "items") || !strcmp(s, "content") || !strcmp(s, "manifests"));
 }
 
 /* -------------------------------------------------------------------------
@@ -2875,7 +3056,7 @@ static inline uint16_t iotdata_node_variant_field_id(const iotdata_field_type_t 
    two fields in a three-byte presence map would otherwise spend 50 bytes saying "nothing" 25
    times. A slot past the end reads as NONE, so the trimmed and untrimmed forms decode the same. */
 static inline size_t iotdata_node_variant_stated_slots(const iotdata_variant_def_t *const def) {
-    if (def == NULL)
+    if (!def)
         return 0;
     size_t slots = iotdata_node_variant_slots(def->num_pres_bytes);
     if (slots > IOTDATA_MAX_DATA_FIELDS)
@@ -2885,42 +3066,41 @@ static inline size_t iotdata_node_variant_stated_slots(const iotdata_variant_def
     return slots;
 }
 
-/* Encode one ENTRY value. Returns the length, or 0 if it does not fit. */
-static inline size_t iotdata_node_variant_encode_entry(const iotdata_variant_def_t *const def, const uint8_t variant, uint8_t *const buf, const size_t size) {
-    if (def == NULL || buf == NULL || size < 1u)
+/* Encode an IDS value: a big-endian u16 per stated presence slot, and nothing else. Returns the
+   length, or 0 if it does not fit.
+
+   NO VARIANT BYTE. It used to lead the value and the key now carries it -- which also means an
+   IDS value is exactly an array of u16, so `vlen / 2` is the slot count and slot i is at 2i with
+   no cursor and no off-by-one to get wrong. */
+static inline size_t iotdata_node_variant_encode_ids(const iotdata_variant_def_t *const def, uint8_t *const buf, const size_t size) {
+    if (!def || !buf)
         return 0;
-    const size_t slots = iotdata_node_variant_stated_slots(def), need = 1u + slots * 2u;
+    const size_t slots = iotdata_node_variant_stated_slots(def), need = slots * 2u;
     if (need > size || need > 0xFFu)
         return 0;
-    buf[0] = variant;
     for (size_t i = 0; i < slots; i++) {
         const uint16_t id = iotdata_node_variant_field_id(def->fields[i].type);
-        buf[1u + i * 2u] = (uint8_t)(id >> 8);
-        buf[2u + i * 2u] = (uint8_t)id;
+        buf[i * 2u] = (uint8_t)(id >> 8);
+        buf[i * 2u + 1u] = (uint8_t)id;
     }
     return need;
 }
 
-/* Encode one NAMES value: the variant's name, then one per slot in slot order, each NUL-terminated.
-   Names that do not fit are dropped from the TAIL rather than failing the value -- they are
-   descriptive, and a reader takes an absent one as "not stated". Returns the length, or 0 if not
-   even the variant's own name fits. */
-static inline size_t iotdata_node_variant_encode_names(const iotdata_variant_def_t *const def, const uint8_t variant, uint8_t *const buf, const size_t size) {
-    if (def == NULL || buf == NULL || size < 2u)
+/* Encode a LABELS value: one NUL-terminated name per stated slot, in slot order. A label that does
+   not fit is dropped from the TAIL rather than failing the value -- labels are advisory, and a
+   reader takes an absent one as "not stated". Returns the length, or 0 if not even the first fits.
+
+   THIS IS THE ONE VALUE THAT CAN OVERFLOW A FRAME BY ITSELF (27 slots against a 246-byte value),
+   and the tail-drop is why that is survivable rather than fatal. It is also why a reader cannot
+   tell a truncated tail from genuinely unnamed slots; see the LABELS note in the key block above. */
+static inline size_t iotdata_node_variant_encode_labels(const iotdata_variant_def_t *const def, uint8_t *const buf, const size_t size) {
+    if (!def || !buf || size < 1u)
         return 0;
-    const size_t cap = (size < 0xFFu) ? size : 0xFFu;
-    const char *const vname = (def->name != NULL) ? def->name : "";
-    size_t n = 1u, l = strlen(vname);
-    if (1u + l + 1u > cap)
-        return 0;
-    buf[0] = variant;
-    memcpy(&buf[n], vname, l);
-    n += l;
-    buf[n++] = '\0';
-    const size_t slots = iotdata_node_variant_stated_slots(def);
+    size_t n = 0;
+    const size_t cap = (size < 0xFFu) ? size : 0xFFu, slots = iotdata_node_variant_stated_slots(def);
     for (size_t i = 0; i < slots; i++) {
-        const char *const f = (def->fields[i].label != NULL) ? def->fields[i].label : "";
-        l = strlen(f);
+        const char *const f = def->fields[i].label ? def->fields[i].label : "";
+        const size_t l = strlen(f);
         if (n + l + 1u > cap)
             break; /* the tail is dropped, not the value */
         memcpy(&buf[n], f, l);
@@ -2930,46 +3110,62 @@ static inline size_t iotdata_node_variant_encode_names(const iotdata_variant_def
     return n;
 }
 
-/* The variant a value describes, for either key. NONE if the value is malformed. */
-static inline uint8_t iotdata_node_variant_of(const uint8_t *const v, const size_t vlen) {
-    if (v == NULL || vlen < 1u || v[0] > IOTDATA_VARIANT_MAX)
-        return IOTDATA_NODE_VARIANT_NONE;
-    return v[0];
-}
-
-/* How many slots an ENTRY value states. An odd remainder cannot be an array of u16 and reads as 0. */
-static inline size_t iotdata_node_variant_decode_entry(const uint8_t *const v, const size_t vlen) {
-    if (iotdata_node_variant_of(v, vlen) == IOTDATA_NODE_VARIANT_NONE || ((vlen - 1u) % 2u) != 0u)
+/* Encode a NAME value: the variant's own name, NUL-terminated so a decoder can use it in place.
+   Returns the length, or 0 if it does not fit. A variant with no name of its own encodes as the
+   empty string rather than as an absent key: "I have no name for it" is an answer, and the key
+   having been asked for is the question. */
+static inline size_t iotdata_node_variant_encode_name(const iotdata_variant_def_t *const def, uint8_t *const buf, const size_t size) {
+    if (!def || !buf || size < 1u)
         return 0;
-    return (vlen - 1u) / 2u;
+    const char *const vname = def->name ? def->name : "";
+    const size_t l = strlen(vname), need = l + 1u;
+    if (need > size || need > 0xFFu)
+        return 0;
+    memcpy(buf, vname, l);
+    buf[l] = '\0';
+    return need;
 }
 
-/* The field in one slot of an ENTRY value. Past the end is NONE, which is what makes trimming safe. */
+/* How many slots an IDS value states. An odd length cannot be an array of u16 and reads as 0. */
+static inline size_t iotdata_node_variant_ids_count(const uint8_t *const v, const size_t vlen) {
+    if (!v || (vlen % 2u))
+        return 0;
+    return vlen / 2u;
+}
+
+/* The field in one slot of an IDS value. Past the end is NONE, which is what makes trimming safe. */
 static inline uint16_t iotdata_node_variant_field_at(const uint8_t *const v, const size_t vlen, const size_t slot) {
-    if (slot >= iotdata_node_variant_decode_entry(v, vlen))
+    if (slot >= iotdata_node_variant_ids_count(v, vlen))
         return IOTDATA_NODE_VARIANT_FIELD_NONE;
-    return (uint16_t)(((uint16_t)v[1u + slot * 2u] << 8) | v[2u + slot * 2u]);
+    return (uint16_t)(((uint16_t)v[slot * 2u] << 8) | v[slot * 2u + 1u]);
 }
 
-/* A name from a NAMES value: index 0 is the variant's own, 1..N the field in slot 0..N-1. Returns
-   NULL when that name was not stated, which includes every index past a dropped tail. The result
-   points into the value and is NUL-terminated there. */
+/* A name out of a LABELS or a NAME value: index i is the i'th string in it, so for LABELS that is
+   slot i and for NAME only index 0 exists. Returns NULL when that string was not stated, which
+   includes every index past a dropped tail. The result points into the value and is NUL-terminated
+   there.
+
+   INDEX 0 IS NOW THE FIRST SLOT AND NOT THE VARIANT'S OWN NAME, because the variant's name moved
+   to a key of its own -- so the +1 every caller used to carry is gone. A caller that still skips
+   one would silently read slot 1's label as slot 0's, which no compiler can catch, so both callers
+   were changed with this function rather than after it. */
 static inline const char *iotdata_node_variant_name_at(const uint8_t *const v, const size_t vlen, const size_t index) {
-    if (iotdata_node_variant_of(v, vlen) == IOTDATA_NODE_VARIANT_NONE)
+    if (!v)
         return NULL;
-    size_t at = 1u;
+    size_t at = 0;
     for (size_t i = 0;; i++) {
         if (at >= vlen)
-            return NULL;
+            break;
         const size_t start = at;
         while (at < vlen && v[at] != 0u)
             at++;
         if (at >= vlen)
-            return NULL; /* unterminated: malformed rather than read past */
+            break; /* unterminated: malformed rather than read past */
         at++;
         if (i == index)
             return (const char *)&v[start];
     }
+    return NULL;
 }
 
 #endif /* IOTDATA_NODE_H */

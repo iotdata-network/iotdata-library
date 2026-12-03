@@ -1597,9 +1597,11 @@ static void test_node_content_encoding(void) {
     PASS();
 }
 
-/* VARIANT carries a whole variant suite as two repeated keys: ENTRY is the variant number then one
-   u16 field id per presence slot, NAMES is the same variant's descriptive labels. Round-trip the
-   suite this build was compiled against. */
+/* VARIANT carries a whole variant suite as one key per FLAVOUR per variant: the key is
+   [flavour:3][variant:4], so IDS is an array of u16 field ids with NO variant byte in front of it,
+   LABELS is that variant's per-slot names and NAME is the variant's own. Round-trip the suite this
+   build was compiled against, and pin the KEY arithmetic, which is new and is what a request now
+   narrows by. */
 static void test_node_variant_tlv(void) {
     TEST("Node VARIANT TLV, suite encode/decode");
 
@@ -1611,11 +1613,37 @@ static void test_node_variant_tlv(void) {
     const size_t stated = iotdata_node_variant_stated_slots(def);
     ASSERT_TRUE(stated <= slots, "trailing empty slots are trimmed");
 
+    /* THE KEY IS THE ADDRESS, and it has to compose and decompose exactly, because a wrong nibble
+       is a different variant rather than an error anybody sees. */
+    ASSERT_EQ(IOTDATA_NODE_VARIANT_KEY(IOTDATA_NODE_VARIANT_IDS, 0), 0x00, "ids of variant 0 is 0x00");
+    ASSERT_EQ(IOTDATA_NODE_VARIANT_KEY(IOTDATA_NODE_VARIANT_LABELS, 3), 0x13, "labels of variant 3 is 0x13");
+    ASSERT_EQ(IOTDATA_NODE_VARIANT_KEY(IOTDATA_NODE_VARIANT_NAME, 14), 0x2E, "name of variant 14 is 0x2E");
+    ASSERT_EQ(iotdata_node_variant_key_flavour(0x13), IOTDATA_NODE_VARIANT_LABELS, "and the flavour comes back out");
+    ASSERT_EQ(iotdata_node_variant_key_index(0x13), 3, "and so does the index");
+    ASSERT_EQ(iotdata_node_variant_key_flavour(0x93), 0x90, "the implementer's high bit stays with the flavour");
+    ASSERT_EQ(iotdata_node_variant_key_index(0x93), 3, "and does not disturb the index");
+    ASSERT_TRUE(iotdata_node_variant_key_is_all(0x1F), "index 15 is the wildcard");
+    ASSERT_TRUE(!iotdata_node_variant_key_is_all(0x1E), "and 14 is a real variant, not one");
+
+    /* WHAT A SELECTION ADMITS. Empty is everything, as it is for every other subject -- VARIANT's
+       old ENTRY-only exception went when the key gained an index to narrow by. */
+    ASSERT_TRUE(iotdata_node_variant_selected(NULL, 0, IOTDATA_NODE_VARIANT_IDS, 0), "empty selection: ids");
+    ASSERT_TRUE(iotdata_node_variant_selected(NULL, 0, IOTDATA_NODE_VARIANT_LABELS, 7), "empty selection: labels too, which it did NOT before");
+    ASSERT_TRUE(iotdata_node_variant_selected(NULL, 0, IOTDATA_NODE_VARIANT_NAME, 14), "empty selection: and names");
+    const uint8_t sel_one[] = { 0x03 };
+    ASSERT_TRUE(iotdata_node_variant_selected(sel_one, sizeof(sel_one), IOTDATA_NODE_VARIANT_IDS, 3), "0x03 wants variant 3's ids");
+    ASSERT_TRUE(!iotdata_node_variant_selected(sel_one, sizeof(sel_one), IOTDATA_NODE_VARIANT_IDS, 4), "and not variant 4's");
+    ASSERT_TRUE(!iotdata_node_variant_selected(sel_one, sizeof(sel_one), IOTDATA_NODE_VARIANT_LABELS, 3), "nor variant 3's labels");
+    const uint8_t sel_all[] = { 0x1F };
+    ASSERT_TRUE(iotdata_node_variant_selected(sel_all, sizeof(sel_all), IOTDATA_NODE_VARIANT_LABELS, 0), "0x1F wants every variant's labels");
+    ASSERT_TRUE(iotdata_node_variant_selected(sel_all, sizeof(sel_all), IOTDATA_NODE_VARIANT_LABELS, 14), "every means 14 as well as 0");
+    ASSERT_TRUE(!iotdata_node_variant_selected(sel_all, sizeof(sel_all), IOTDATA_NODE_VARIANT_IDS, 0), "and the wildcard does NOT cross flavours");
+
     uint8_t val[256];
-    const size_t vlen = iotdata_node_variant_encode_entry(def, 0, val, sizeof(val));
-    ASSERT_TRUE(vlen > 0 && ((vlen - 1u) % 2u) == 0, "encoded: a variant byte, then two a slot");
-    ASSERT_EQ(iotdata_node_variant_of(val, vlen), 0, "the value says which variant it is");
-    ASSERT_EQ(iotdata_node_variant_decode_entry(val, vlen), stated, "the count is what was stated");
+    const size_t vlen = iotdata_node_variant_encode_ids(def, val, sizeof(val));
+    ASSERT_TRUE(vlen > 0 && (vlen % 2u) == 0, "encoded: two bytes a slot, and no variant byte");
+    ASSERT_EQ(vlen, stated * 2u, "so the length is exactly the stated slots");
+    ASSERT_EQ(iotdata_node_variant_ids_count(val, vlen), stated, "the count is what was stated");
 
     /* every slot comes back as the field it went in as, in the same position -- including the
        trimmed tail, which must read as NONE rather than as something else */
@@ -1623,40 +1651,46 @@ static void test_node_variant_tlv(void) {
         ASSERT_EQ(iotdata_node_variant_field_at(val, vlen, i), iotdata_node_variant_field_id(def->fields[i].type), "field id at its slot");
     ASSERT_EQ(iotdata_node_variant_field_at(val, vlen, slots + 5u), IOTDATA_NODE_VARIANT_FIELD_NONE, "past the end is NONE");
 
-    /* big-endian on the wire, so a builder and a reader cannot disagree */
-    if (vlen >= 3) {
+    /* big-endian on the wire, so a builder and a reader cannot disagree. SLOT 0 IS AT BYTE 0 NOW,
+       which is the whole point of dropping the prefix and is the one off-by-one worth pinning. */
+    if (vlen >= 2) {
         const uint16_t first = iotdata_node_variant_field_at(val, vlen, 0);
-        ASSERT_EQ(val[1], (uint8_t)(first >> 8), "high byte first");
-        ASSERT_EQ(val[2], (uint8_t)first, "then the low");
+        ASSERT_EQ(val[0], (uint8_t)(first >> 8), "high byte first, at byte 0");
+        ASSERT_EQ(val[1], (uint8_t)first, "then the low, at byte 1");
     }
 
-    /* a value whose slot bytes do not pair up cannot be an array of u16 */
-    const uint8_t odd[] = { 0x00, 0x00, 0x01, 0x02 };
-    ASSERT_EQ(iotdata_node_variant_decode_entry(odd, sizeof(odd)), 0, "odd remainder rejected");
-    /* and a variant number out of range is not a variant at all */
-    const uint8_t bad[] = { IOTDATA_VARIANT_RESERVED, 0x00, 0x01 };
-    ASSERT_EQ(iotdata_node_variant_of(bad, sizeof(bad)), IOTDATA_NODE_VARIANT_NONE, "the mesh variant is never a definition");
-    ASSERT_EQ(iotdata_node_variant_encode_entry(def, 0, val, 1), 0, "no room, no encode");
+    /* a value whose bytes do not pair up cannot be an array of u16 */
+    const uint8_t odd[] = { 0x00, 0x00, 0x01 };
+    ASSERT_EQ(iotdata_node_variant_ids_count(odd, sizeof(odd)), 0, "odd length rejected");
+    ASSERT_EQ(iotdata_node_variant_encode_ids(def, val, 1), 0, "no room, no encode");
 
-    /* NAMES: the variant's own name, then one per slot, each NUL-terminated */
+    /* LABELS: one per slot, each NUL-terminated, and index 0 is SLOT 0 rather than the variant */
     uint8_t nm[256];
-    const size_t nlen = iotdata_node_variant_encode_names(def, 0, nm, sizeof(nm));
-    ASSERT_TRUE(nlen > 0, "names encoded");
-    ASSERT_EQ(iotdata_node_variant_of(nm, nlen), 0, "and say which variant they are for");
-    const char *const vname = iotdata_node_variant_name_at(nm, nlen, 0);
-    ASSERT_TRUE(vname != NULL && strcmp(vname, def->name ? def->name : "") == 0, "index 0 is the variant's own name");
+    const size_t nlen = iotdata_node_variant_encode_labels(def, nm, sizeof(nm));
+    ASSERT_TRUE(nlen > 0, "labels encoded");
     for (size_t i = 0; i < stated; i++) {
-        const char *const f = iotdata_node_variant_name_at(nm, nlen, i + 1u);
+        const char *const f = iotdata_node_variant_name_at(nm, nlen, i);
         const char *const want = (def->fields[i].label != NULL) ? def->fields[i].label : "";
-        ASSERT_TRUE(f != NULL && strcmp(f, want) == 0, "then one name per slot, in slot order");
+        ASSERT_TRUE(f != NULL && strcmp(f, want) == 0, "index i is slot i, with no variant name in front");
     }
     ASSERT_TRUE(iotdata_node_variant_name_at(nm, nlen, stated + 9u) == NULL, "past the end is not stated");
 
-    /* a tail that does not fit is DROPPED rather than failing the value: names are descriptive */
-    const size_t tight = iotdata_node_variant_encode_names(def, 0, nm, 1u + strlen(def->name ? def->name : "") + 1u);
-    ASSERT_TRUE(tight > 0, "the variant name alone still encodes");
-    ASSERT_TRUE(iotdata_node_variant_name_at(nm, tight, 1) == NULL, "and the field names are simply absent");
-    ASSERT_EQ(iotdata_node_variant_encode_names(def, 0, nm, 1), 0, "but no room at all is no value");
+    /* a tail that does not fit is DROPPED rather than failing the value: labels are descriptive */
+    const size_t first_label_len = strlen((def->fields[0].label != NULL) ? def->fields[0].label : "") + 1u;
+    const size_t tight = iotdata_node_variant_encode_labels(def, nm, first_label_len);
+    ASSERT_EQ(tight, first_label_len, "the first label alone still encodes");
+    ASSERT_TRUE(iotdata_node_variant_name_at(nm, tight, 1) == NULL, "and the rest are simply absent");
+    ASSERT_EQ(iotdata_node_variant_encode_labels(def, nm, 0), 0, "but no room at all is no value");
+
+    /* NAME: the variant's own, on a key of its own, which is the cheap question LABELS used to
+       make expensive */
+    const size_t onlen = iotdata_node_variant_encode_name(def, nm, sizeof(nm));
+    ASSERT_TRUE(onlen > 0, "the variant name encodes");
+    const char *const vname = iotdata_node_variant_name_at(nm, onlen, 0);
+    ASSERT_TRUE(vname != NULL && strcmp(vname, def->name ? def->name : "") == 0, "and reads back as itself");
+    ASSERT_EQ(onlen, strlen(def->name ? def->name : "") + 1u, "NUL-terminated, so a decoder can use it in place");
+    ASSERT_TRUE(iotdata_node_variant_name_at(nm, onlen, 1) == NULL, "and there is exactly one of them");
+    ASSERT_EQ(iotdata_node_variant_encode_name(def, nm, 0), 0, "no room, no name");
 
     /* the implementer's half is not a usable id for a compiled-in field */
     ASSERT_EQ(iotdata_node_variant_field_id((iotdata_field_type_t)IOTDATA_NODE_VARIANT_FIELD_PROPRIETARY), IOTDATA_NODE_VARIANT_FIELD_NONE, "proprietary ids are not minted here");
