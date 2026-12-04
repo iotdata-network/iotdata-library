@@ -1682,6 +1682,12 @@ static inline uint16_t iotdata_node_settings_get_u16(const uint8_t *const b, con
 #define IOTDATA_NODE_DIAGNOSTICS_DATA 0x01 /* bytes: the records (blackbox CSV lines)           */
 
 #define IOTDATA_NODE_DIAG_BLACKBOX    0x00 /* blackbox records, CSV as stored                      */
+/* ADDING A SECOND VALUE HERE? Read iotdata-testing/doc/node.md finding 36 first. The platform's
+   instrumentation macros (IOTDATA_NODE_DIAG, _DIAG_SCHEDULE, _DIAG_CONSOLE, _DIAG_SETTINGS,
+   _DIAG_TEXT, in iotdata_node_diagnostics_node.h) share this prefix as of 2026-12-03. Nothing is
+   ambiguous while this family has one member; a second one lands in the middle of them, and the
+   way out is probably to rename THIS family to IOTDATA_NODE_DIAGNOSTICS_TYPE_* -- which is the key
+   it rides with anyway. */
 
 /* -------------------------------------------------------------------------
  * CONTENT keys (0x07)

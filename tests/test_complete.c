@@ -1132,6 +1132,70 @@ static void test_node_receive_kinds(void) {
     PASS();
 }
 
+/*
+ * TYPES: THE OTHER MASK, AND THE ONE THAT IS A GATE RATHER THAN A HINT.
+ *
+ * `iotdata_node_receive_accepts()` had NO assertion anywhere until 2026-12-04 while its sibling
+ * `accepts_kind()` above had six -- and it is the worse half to leave uncovered, because it sits in
+ * a DELIVERY PATH: iotdata_node_down.h:751 refuses to hand a held frame to a station that would not
+ * accept its type. doc/node.md findings 29 and 31.
+ *
+ * IT IS HARMLESS TODAY FOR A REASON THAT IS ITSELF THE FIRST ASSERTION: every producer in the tree
+ * passes types = 0, so nothing on the air states a mask, `has_types` is false everywhere and the
+ * gate defaults OPEN. That is the cell this group pins -- so the day a node does narrow its types,
+ * the predicate deciding every delivery to it is no longer being run for the first time.
+ */
+static void test_node_receive_types(void) {
+    TEST("Node RECEIVE types: the gate in the delivery path, and silence meaning anything");
+
+    uint8_t kv[16];
+    iotdata_node_receive_t r;
+
+    /* AN UNSTATED MASK ACCEPTS EVERYTHING -- the state of every node in the fleet, and the reason
+       down.h's gate has never refused anything. Asserted against the type that gate actually asks
+       about, so this is the live case and not a representative one. */
+    const size_t n = iotdata_node_receive_build(kv, sizeof(kv), 300u, 0u, IOTDATA_CONTENT_KINDS_ANY, 0u);
+    ASSERT_TRUE(n > 0, "a window with no type mask builds");
+    iotdata_node_receive_decode(kv, n, &r);
+    ASSERT_TRUE(!r.has_types, "and states no types");
+    ASSERT_TRUE(iotdata_node_receive_accepts(&r, IOTDATA_NODE_TLV_REQUEST), "so a REQUEST is accepted -- the type the hold table asks about");
+    ASSERT_TRUE(iotdata_node_receive_accepts(&r, IOTDATA_NODE_TLV_CONTENT), "and so is CONTENT, and everything else");
+
+    /* A STATED MASK IS A GATE: what it names is in and what it does not is out */
+    const uint16_t mask = (uint16_t)((1u << IOTDATA_NODE_TLV_REQUEST) | (1u << IOTDATA_NODE_TLV_CONTROL));
+    const size_t n2 = iotdata_node_receive_build(kv, sizeof(kv), 0u, mask, IOTDATA_CONTENT_KINDS_ANY, 0u);
+    iotdata_node_receive_decode(kv, n2, &r);
+    ASSERT_TRUE(r.has_types && r.types == mask, "the mask round-trips");
+    ASSERT_TRUE(iotdata_node_receive_accepts(&r, IOTDATA_NODE_TLV_REQUEST) && iotdata_node_receive_accepts(&r, IOTDATA_NODE_TLV_CONTROL), "both named types are accepted");
+    ASSERT_TRUE(!iotdata_node_receive_accepts(&r, IOTDATA_NODE_TLV_CONTENT), "and one it did not name is refused -- a held CONTENT offer would not be delivered");
+
+    /* A STATED ZERO REFUSES EVERYTHING, which is the deliberate opposite of the KIND mask beside it
+       (see that group's last paragraph: a type mask is a gate, a kind mask is a hint). It cannot be
+       produced by receive_build -- `if (types != 0)` omits it -- so it is written on the wire by
+       hand here, because a reader has to survive it whether or not our builder can make one. */
+    uint8_t raw[4];
+    iotdata_kvr_t b;
+    iotdata_kvr_init(&b, raw, sizeof(raw));
+    iotdata_kvr_add_u16(&b, IOTDATA_NODE_RECEIVE_TYPES, 0u);
+    iotdata_node_receive_decode(raw, b.len, &r);
+    ASSERT_TRUE(r.has_types && r.types == 0u, "a zero mask is on the wire");
+    ASSERT_TRUE(!iotdata_node_receive_accepts(&r, IOTDATA_NODE_TLV_REQUEST), "and it accepts nothing at all");
+
+    /* THE BOUNDARY, which is where a shift would otherwise alias: the mask is 16 bits and the
+       system type space runs to 0x1F, so a type above the field's width must be refused rather
+       than wrapping into a bit that happens to be set. Bit 1 is set below, and type 17 (0x11)
+       would read it if the shift were taken modulo 16. */
+    iotdata_kvr_init(&b, raw, sizeof(raw));
+    iotdata_kvr_add_u16(&b, IOTDATA_NODE_RECEIVE_TYPES, 0x0002u);
+    iotdata_node_receive_decode(raw, b.len, &r);
+    ASSERT_TRUE(iotdata_node_receive_accepts(&r, 1u), "the bit that is set is accepted");
+    ASSERT_TRUE(!iotdata_node_receive_accepts(&r, 17u), "and a type 16 above it is not -- no aliasing");
+    ASSERT_TRUE(!iotdata_node_receive_accepts(&r, IOTDATA_TLV_TYPE_SYSTEM_MAX), "nor the last system type");
+    ASSERT_TRUE(!iotdata_node_receive_accepts(&r, IOTDATA_TLV_TYPE_SYSTEM_MAX + 1), "nor one past the system space, which is nobody's to narrow");
+
+    PASS();
+}
+
 /* DELAY: the window is not always NOW, and an absent key says that it is.
  *
  * The key exists for a node that transmits once or twice a day and listens in the evening: it
@@ -2040,6 +2104,7 @@ int main(void) {
     test_node_definitions();
     test_node_receive_window();
     test_node_receive_kinds();
+    test_node_receive_types();
     test_node_receive_delay();
     test_node_status_tlv();
     test_node_receive_tlv();
