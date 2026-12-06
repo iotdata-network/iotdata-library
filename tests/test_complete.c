@@ -922,35 +922,71 @@ static void test_node_definitions(void) {
         ASSERT_TRUE(iotdata_node_tlv_name(t) != NULL, "every type inside the count is named");
     ASSERT_EQ(IOTDATA_NODE_TLV_SYSTEM_COUNT, 0x0B, "eleven types, packed from zero");
 
-    /* NO KEYS OF THEIR OWN, BECAUSE THE SUBJECT IS THE KEY (2026-11-27). These were two keys of one
-       CONTROL type, then one fixed key each of two types for a day, and the fixed key was a byte
-       that was always the same byte -- so it is gone and the subject took its place. THE TABLE IS
-       ABSENT RATHER THAN EMPTY, and that is the claim: a vendor subject at 0x90 is a valid key of
-       both, so no table here could ever list the vocabulary. */
+    /* NO KEYS OF THEIR OWN, for two DIFFERENT reasons -- which is the point of splitting this
+       assertion in two (2026-12-06).
+       REQUEST's keys are SUBJECTS (2026-11-27). These were two keys of one CONTROL type, then one
+       fixed key each of two types for a day, and the fixed key was a byte that was always the same
+       byte -- so it is gone and the subject took its place. THE TABLE IS ABSENT RATHER THAN EMPTY,
+       and that is the claim: a vendor subject at 0x90 is a valid key, so no table here could ever
+       list the vocabulary.
+       CONTROL's keys are the APPLICATION's, which is a stronger statement than "not tabulated
+       here": there is nothing to tabulate anywhere in this library, and nothing to NAME either. */
     size_t nc = 1, nr = 1;
-    ASSERT_TRUE(iotdata_node_tlv_keys(IOTDATA_NODE_TLV_CONTROL, &nc) == NULL && nc == 0, "CONTROL has no key table: its keys are subjects");
-    ASSERT_TRUE(iotdata_node_tlv_keys(IOTDATA_NODE_TLV_REQUEST, &nr) == NULL && nr == 0, "nor does REQUEST, for the same reason");
-    ASSERT_TRUE(iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_REQUEST) && iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_CONTROL), "and both say so");
+    ASSERT_TRUE(iotdata_node_tlv_keys(IOTDATA_NODE_TLV_CONTROL, &nc) == NULL && nc == 0, "CONTROL has no key table: its keys are the application's");
+    ASSERT_TRUE(iotdata_node_tlv_keys(IOTDATA_NODE_TLV_REQUEST, &nr) == NULL && nr == 0, "nor does REQUEST: its keys are subjects");
+    ASSERT_TRUE(iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_REQUEST), "REQUEST says its keys are subjects");
+
+    /* AND CONTROL MUST SAY THE OPPOSITE, which is the regression that published a wrong name. While
+       CONTROL was in that predicate, a CONTROL key was resolved through the SUBJECT table -- so the
+       relay's application command, key 0x00, came back named "receive", because 0x00 is the RECEIVE
+       TLV. Naming an application key with a protocol name is worse than leaving it unnamed: a
+       manager is told the node accepts a command it has never heard of. */
+    ASSERT_TRUE(!iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_CONTROL), "CONTROL does NOT: an application key is not a subject");
+    ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_CONTROL, 0x00) == NULL, "so an application key has NO name here -- not a wrong one");
+    ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_CONTROL, IOTDATA_NODE_SUBJECT_NODE) == NULL, "and 0x40 is an ordinary application key, not the NODE subsystem");
+    ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_REQUEST, 0x00) != NULL, "while a REQUEST key still names its subject");
     ASSERT_TRUE(!iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_STATUS) && !iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_CONTENT), "while no other type does -- not even the keyless one");
 
     /* AND THE LOOKUPS ROUTE TO THE SUBJECT VOCABULARY, so a caller of the three key functions needs
        to know none of the above. This is the whole of what replaced the two key tables. */
     ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_TLV_VERSION), "version"), "a REQUEST key is named by its subject");
-    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_CONTROL, IOTDATA_NODE_SUBJECT_MESH), "mesh"), "and so is a CONTROL key that is not a type");
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_SUBJECT_MESH), "mesh"), "and so is a REQUEST key that is a SUBSYSTEM rather than a type");
     ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_REQUEST, "status"), (int)IOTDATA_NODE_TLV_STATUS, "the inverse holds, which is what makes `requ status` parse");
-    ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_CONTROL, "node"), (int)IOTDATA_NODE_SUBJECT_NODE, "and `ctrl node` with it");
+    ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_REQUEST, "node"), (int)IOTDATA_NODE_SUBJECT_NODE, "and `requ node` with it -- the subsystems parse by name too");
+    /* AND CONTROL PARSES NO NAME AT ALL, which is the inverse of having none: `ctrl node` used to
+       resolve to subject 0x40, so a word meant for the platform would have been sent as an
+       application key. An application command is addressed by its NUMBER (`ctrl-send 0x00=03`). */
+    ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_CONTROL, "node"), -1, "while CONTROL resolves no name: an application key has a number, not a word");
     ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_REQUEST, "nonesuch"), -1, "a word that is no subject resolves to nothing");
     ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_TLV_VERSION), IOTDATA_NODE_WIDTH_VARIABLE, "every subject key is variable width");
-    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_CONTROL, 0x90), IOTDATA_NODE_WIDTH_VARIABLE, "a proprietary subject key included");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_REQUEST, 0x90), IOTDATA_NODE_WIDTH_VARIABLE, "a proprietary subject key included");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_CONTROL, 0x00), IOTDATA_NODE_WIDTH_VARIABLE, "and an application key is variable too: this library cannot know what one takes");
 
-    /* THE TWO NOW SHARE ONE KEY SPACE, which is the cost the scheme accepted and is asserted so
-       that it is a decision in the record rather than an accident: the TLV TYPE is the only thing
-       that tells a question from a command. What stands in for the old redundancy is the question
-       below -- does this subject bear verbs at all. */
-    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_TLV_STATUS), iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_CONTROL, IOTDATA_NODE_TLV_STATUS)), "one subject, one key, both types");
-    ASSERT_TRUE(iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_NODE) && iotdata_node_subject_has_action(IOTDATA_NODE_TLV_DIAGNOSTICS), "NODE and DIAGNOSTICS bear verbs");
+    /* ONE TYPE OWNS THE SUBJECT SPACE, and the SUBJECT'S RANGE says how to read a value (2026-12-06).
+       Below 0x40 a subject is a report and its value is a SELECTION; at or above it the subject is a
+       SUBSYSTEM and its value is [action][args]. This used to be a list of five subjects, three of
+       which bore reports AND verbs -- so the test asserted "NODE and DIAGNOSTICS bear verbs" and the
+       header apologised that a subject bearing both could not be told apart. Neither is true now.
+       THE TWO TYPES NO LONGER SHARE THE SPACE, and the assertion that they did was here until the
+       verbs moved: `key_name(CONTROL, STATUS)` and `key_name(REQUEST, STATUS)` had to agree, because
+       a subject was a subject whichever type carried it. Now only REQUEST carries one, so the claim
+       is the opposite -- the range is the ONLY discriminator and it lives in one type. */
+    ASSERT_TRUE(iotdata_node_subject_has_selection(IOTDATA_NODE_TLV_STATUS) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_STATUS), "a report subject is selected, not told");
+    ASSERT_TRUE(iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_NODE) && iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_MESH) && iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_RECORDER) &&
+                    iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_STORE),
+                "every subsystem bears verbs: NODE, MESH, RECORDER, STORE");
+    ASSERT_TRUE(!iotdata_node_subject_has_action(IOTDATA_NODE_TLV_DIAGNOSTICS) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_CONTENT) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_STATUS),
+                "and a REPORT type bears none -- DIAGNOSTICS is what the RECORDER produces, not a thing you tell");
     ASSERT_TRUE(!iotdata_node_subject_has_action(IOTDATA_NODE_TLV_VERSION) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_SETTINGS), "VERSION and SETTINGS do not, so a request misrouted into the CONTROL arm is refused");
     ASSERT_TRUE(iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_PROPRIETARY), "and the implementer's half always does: we cannot know what it defines");
+    /* COMPLEMENTARY OVER THE WHOLE BYTE, which is what makes the range a discriminator rather than a
+       guard: every subject is selected or told, exactly one of the two, with no subject in neither
+       and none in both. A new subsystem number cannot be forgotten, because there is no list. */
+    for (unsigned sub = 0; sub <= 0xFFu; sub++)
+        if (iotdata_node_subject_has_action((uint8_t)sub) == iotdata_node_subject_has_selection((uint8_t)sub)) {
+            ASSERT_TRUE(false, "a subject is either selected or told, never both and never neither");
+            break;
+        }
 
     /* THE SUBJECT VOCABULARY IS DERIVED, not a second list: a type is named by iotdata_node_tlv_name
        and only the non-type subjects are spelled out. A type added without a subject row is

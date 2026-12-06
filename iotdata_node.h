@@ -624,11 +624,36 @@ static inline bool iotdata_node_variant_selected(const uint8_t *const sel, const
  *
  * That gives the mesh an honest home. It was never a TLV type -- its state is reported inside
  * STATUS's upper key range -- so its MUTATION had nowhere to sit except bolted onto a report type.
+ *
+ * AND THE RANGE IS NOW LOAD-BEARING, NOT MERELY TIDY (2026-12-06). The two halves of the system
+ * space answer two different questions, and which half a key is in says HOW TO READ ITS VALUE:
+ *
+ *   0x00..0x3F  A REPORT SUBJECT. The value is a SELECTION -- which keys, which scope, which rows.
+ *   0x40..0x7F  A SUBSYSTEM. The value is [ action ][ args ] -- a verb done to the thing named.
+ *
+ * Before this, both lived on the same numbers: a DIAGNOSTICS report and a `clear the recorder'
+ * command were both subject 0x06, and only the TLV type told them apart -- which is what TABLE 2b1
+ * recorded as the cost of making the subject the key ("`stat scope=node' and `node-filters-dump'
+ * are byte-for-byte identical entries"). Numbering them apart pays that cost back: one range check
+ * decides how to parse a value, and the two things are different nouns because they ARE different
+ * nouns. You do not clear a report; you clear the RECORDER that produces it.
+ *
+ * SO A SUBSYSTEM IS NAMED FOR THE THING OPERATED ON, never for the report it feeds. RECORDER is the
+ * blackbox, whose report is DIAGNOSTICS; STORE is the content store, whose report is CONTENT. The
+ * node's own station and filter tables are NODE's, because any node that hears traffic has them and
+ * they are not a mesh concept -- which is the same reasoning that put FILTERS in STATUS's any-node
+ * key range rather than its mesh one.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_SUBJECT_NODE              0x40 /* the node itself: reboot, reset, identity */
-#define IOTDATA_NODE_SUBJECT_MESH              0x41 /* the mesh: peers, filters                 */
+#define IOTDATA_NODE_SUBJECT_NODE              0x40 /* the node itself: reboot, reset, identity, its tables */
+#define IOTDATA_NODE_SUBJECT_MESH              0x41 /* the mesh: peers                                      */
+#define IOTDATA_NODE_SUBJECT_RECORDER          0x42 /* the diagnostic recorder, whose report is DIAGNOSTICS  */
+#define IOTDATA_NODE_SUBJECT_STORE             0x43 /* the content store, whose report is CONTENT            */
 #define IOTDATA_NODE_SUBJECT_PROPRIETARY       0x80
+
+/* THE FIRST SUBSYSTEM NUMBER, so that the range test below is a name rather than a 0x40 repeated at
+   every reader. A subject BELOW it reports and is selected; one AT OR ABOVE it is told what to do. */
+#define IOTDATA_NODE_SUBJECT_SUBSYSTEM         0x40
 
 static inline bool iotdata_node_subject_is_type(const uint8_t subject) {
     return subject <= IOTDATA_TLV_TYPE_MAX;
@@ -644,28 +669,31 @@ static inline bool iotdata_node_subject_is_type(const uint8_t subject) {
 static inline const char *iotdata_node_subject_name(const uint8_t subject);
 static inline int iotdata_node_subject_from_name(const char *const want);
 
-/* DOES THIS SUBJECT CARRY ACTIONS AT ALL -- the question the CONTROL arm asks before it reads a
-   value's first byte as a verb, and the protocol's own statement of which subjects are verb-bearing.
+/* DOES THIS SUBJECT CARRY ACTIONS AT ALL -- the question asked before a value's first byte is read
+   as a verb, and the protocol's own statement of which subjects are verb-bearing.
    PROPRIETARY IS ALWAYS YES: the upper half is the implementer's and we cannot know what it defines.
-   A system subject that gains verbs gains a line here, the same discipline as tlv_is_reportable().
 
-   HOW FAR IT REACHES, stated rather than implied: it is a guard, not a discriminator. Since the
-   subject became the key, a REQUEST entry misrouted into the CONTROL arm presents its first
-   SELECTION byte where an ACTION belongs, and this refuses the ones whose subject takes no verbs at
-   all (`vers serial`, `sett station`). It cannot catch a subject that takes both -- `stat mesh`
-   offers scope 0x02 where STATUS's actions live -- and nothing but the TLV type can. That is the
-   trade the subject-as-key scheme accepted, and it is written up where the keys were. */
+   IT IS A RANGE TEST NOW, AND THAT PROMOTED IT FROM A GUARD TO A DISCRIMINATOR (2026-12-06). It
+   used to be a list -- NODE, MESH, STATUS, DIAGNOSTICS, CONTENT -- because three report subjects
+   carried verbs as well as reports, and the comment here said what that cost: "It cannot catch a
+   subject that takes both -- `stat mesh` offers scope 0x02 where STATUS's actions live -- and
+   nothing but the TLV type can."
+
+   NO SUBJECT TAKES BOTH ANY MORE. Every verb moved to a subsystem at 0x40 and above, so a report
+   subject is only ever selected and a subsystem is only ever told, and the ambiguity this function
+   used to apologise for cannot be constructed. A value arriving under a key below 0x40 IS a
+   selection; one at or above it IS [action][args]. There is nothing left to list, which is the
+   point: the numbering carries the fact, so nobody has to remember to add a line. */
 static inline bool iotdata_node_subject_has_action(const uint8_t subject) {
-    switch (subject) {
-    case IOTDATA_NODE_SUBJECT_NODE:
-    case IOTDATA_NODE_SUBJECT_MESH:
-    case IOTDATA_NODE_TLV_STATUS:
-    case IOTDATA_NODE_TLV_DIAGNOSTICS:
-    case IOTDATA_NODE_TLV_CONTENT:
-        return true;
-    default:
-        return subject >= IOTDATA_NODE_SUBJECT_PROPRIETARY;
-    }
+    return subject >= IOTDATA_NODE_SUBJECT_SUBSYSTEM;
+}
+
+/* AND ITS OTHER HALF, SAID AS ITS OWN QUESTION rather than as `!has_action': a subject whose value
+   is a SELECTION. The two are complementary over the whole byte and neither is the negation of the
+   other to a reader -- "is this selected" and "is this told" are different sentences, and a call
+   site that wants one reads badly spelled as the other. */
+static inline bool iotdata_node_subject_has_selection(const uint8_t subject) {
+    return subject < IOTDATA_NODE_SUBJECT_SUBSYSTEM;
 }
 
 /* THE INVERSE OF THE NAME, over the REPORTABLE types -- which is what a name is ever used to pick:
@@ -703,7 +731,7 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * ACTIONS
  *
  * An action is scoped by its SUBJECT, exactly as a key is scoped by its type and an event id by
- * the report it belongs to. DIAGNOSTICS' `enable` and MESH's `peers-clear` cannot collide because
+ * the report it belongs to. The RECORDER's `enable` and MESH's `peers-clear` cannot collide because
  * they share no namespace.
  *
  *   0x00..0x7F  the subject's own
@@ -713,6 +741,27 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * write belongs to a mutable TYPE -- SETTINGS for the protocol's own values, CONFIG for the
  * device's. This range once had a COMMON band at 0x00..0x0F for set-trigger and get-trigger, which
  * were writes wearing a command's clothes; they are SETTINGS keys now, and the band went with them.
+ *
+ * AND EVERY ACTION HANGS OFF A SUBSYSTEM (0x40..0x7F), NOT OFF A REPORT TYPE (2026-12-06). Four
+ * groups, and the macro prefix is the SHORTHAND rather than the subject's spelling in two cases:
+ *
+ *   NODE      (0x40)  ACTION_NODE_*       reboot, reset, rollback, and the node's own two tables
+ *   MESH      (0x41)  ACTION_MESH_*       peers
+ *   RECORDER  (0x42)  ACTION_DIAG_*       the blackbox: enable, clear, dump
+ *   STORE     (0x43)  ACTION_CONTENT_*    the content store: list, delete, validate, ota, offers
+ *
+ * THE TWO SHORTHANDS ARE DELIBERATE AND NOT A LEFTOVER. `ACTION_DIAG_BBOX_CLEAR` is a verb of the
+ * RECORDER whose report is DIAGNOSTICS, and `ACTION_CONTENT_DELETE` a verb of the STORE whose
+ * report is CONTENT. Renaming them is a sweep of seventeen files for no change of meaning, and it
+ * belongs with the TLV-name question rather than ahead of it -- so the subject is stated here, once,
+ * and the names were left alone.
+ *
+ * NODE'S TABLE VERBS WERE RENUMBERED, which is the one wire change in this regrouping. They were
+ * scoped to STATUS and numbered from 0x00, while NODE's own verbs were ALSO numbered from 0x00 --
+ * so `ACTION_NODE_REBOOT` and `ACTION_NODE_STATIONS_DUMP` were both 0x00, both spelled NODE, and
+ * told apart only by which subject the caller happened to pass. Two macros one `#define` apart
+ * sharing a number and a prefix is a trap with no guard on it; the groups are one group now and
+ * the numbers run on from ROLLBACK.
  * ----------------------------------------------------------------------- */
 
 #define IOTDATA_NODE_ACTION_PROPRIETARY        0x80
@@ -729,15 +778,23 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_RESET_FACTORY             0x00 /* wipe everything                          */
 #define IOTDATA_NODE_RESET_DEFAULTS            0x01 /* configuration back to default            */
 
-/* --- DIAG actions ---------------------------------------------------------------------------- */
+/* --- RECORDER actions (subject 0x42) ---------------------------------------------------------
+ * The recorder's words. Its REPORT is DIAGNOSTICS (0x06), which is why the macros read DIAG; the
+ * thing being told is the recorder, which is why the subject does not. */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_ENABLE   0x00 /* args: u8 0=stop 1=start, [u8 category]   */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_CLEAR    0x01 /* args: optional u32 stamp (idempotent)    */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_DUMP     0x02 /* to the node's own console                */
+/* THE CART WINDOW IS NOT THE RECORDER, and rides here because it arrived as diagnostic
+   instrumentation and nothing else claimed it. It opens and closes a node's AVAILABILITY window,
+   which is a node-level concern or a vendor one, not a recorder's. Left where it was rather than
+   moved on my own judgement; it wants either NODE, a CART subsystem of its own, or a proprietary
+   number, and that is a decision (iotdata-protocol/NOTES_ISSUES.md I.18). */
 #define IOTDATA_NODE_ACTION_DIAG_CART_ENABLE   0x03 /* args: u8 0=close 1=open the cart window  */
 
-/* --- CONTENT actions -------------------------------------------------------------------------
- * The store's words. A content id is 24 bits (§4), so it travels as three bytes rather than
- * borrowing the u16 a station takes -- a station is 12 bits and a content id is not one. */
+/* --- STORE actions (subject 0x43) ------------------------------------------------------------
+ * The store's words; its REPORT is CONTENT (0x07), hence the macro prefix. A content id is 24 bits
+ * (§4), so it travels as three bytes rather than borrowing the u16 a station takes -- a station is
+ * 12 bits and a content id is not one. */
 #define IOTDATA_NODE_ACTION_CONTENT_LIST       0x00 /* to the node's own console                */
 #define IOTDATA_NODE_ACTION_CONTENT_DELETE     0x01 /* args: u24 content id                     */
 #define IOTDATA_NODE_ACTION_CONTENT_INSPECT    0x02 /* args: u24 id, to the node's own console  */
@@ -750,22 +807,35 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
    exactly the ones no amount of reading the file would reveal: the size and the gross hash are
    taken from the store, by the node, when it authors the entry. */
 #define IOTDATA_NODE_ACTION_CONTENT_MANIFEST_SET \
-    0x06                                                    /* args: u24 id, u8 encoding, u16 expiry-m, \
-                                                               u24 sig-id, name NUL-terminated         */
-#define IOTDATA_NODE_ACTION_CONTENT_MANIFEST_LIST      0x07 /* the offers, to the node's own console    */
-#define IOTDATA_NODE_ACTION_CONTENT_ADVERTISE          0x08 /* args: u24 id, u16 audience (0xFFF = all) */
-#define IOTDATA_NODE_ACTION_CONTENT_REVOKE             0x09 /* args: u24 id -- say so, then destroy it  */
+    0x06                                                     /* args: u24 id, u8 encoding, u16 expiry-m, \
+                                                                u24 sig-id, name NUL-terminated         */
+#define IOTDATA_NODE_ACTION_CONTENT_MANIFEST_LIST       0x07 /* the offers, to the node's own console    */
+#define IOTDATA_NODE_ACTION_CONTENT_ADVERTISE           0x08 /* args: u24 id, u16 audience (0xFFF = all) */
+#define IOTDATA_NODE_ACTION_CONTENT_REVOKE              0x09 /* args: u24 id -- say so, then destroy it  */
 
-/* --- NODE management actions ----------------------------------------------------------------- */
-#define IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP         0x00
-#define IOTDATA_NODE_ACTION_NODE_FILTERS_DUMP          0x01
-#define IOTDATA_NODE_ACTION_NODE_FILTERS_UPDATE        0x02 /* args: N x { u16 station, u8 FILTERS_* }  */
-#define IOTDATA_NODE_ACTION_NODE_FILTERS_CLEAR         0x03 /* args: u8 FILTERS_SCOPE_*                 */
+/* --- NODE's own tables, which are NODE actions and are numbered on from ROLLBACK -------------
+ * They were scoped to STATUS and numbered from 0x00, colliding with REBOOT/RESET/ROLLBACK in both
+ * number and prefix -- see the regrouping note above. STATIONS is what this node HEARD and FILTERS
+ * is what it was TOLD, which is why only the second has a write at all. */
+#define IOTDATA_NODE_ACTION_NODE_STATIONS_DUMP          0x03 /* to the node's own console                */
+#define IOTDATA_NODE_ACTION_NODE_FILTERS_DUMP           0x04 /* to the node's own console                */
+/* 0x05 AND 0x06 WERE FILTERS_UPDATE AND FILTERS_CLEAR, AND ARE RETIRED (2026-12-06). The filter
+   policy is SETTINGS key IOTDATA_NODE_SETTINGS_FILTER now, so changing it is a WRITE and not a verb
+   -- Matt: *"now the protocol changes from action oriented to just data set/get, which is more
+   appropriate, so we retire _UPDATE and ... we also retire _CLEAR. filters no longer has ANY verbs,
+   its entirely data."* An entry whose action is NONE removes that row and writing the key with an
+   EMPTY value clears the operator's half, so both verbs have a data form that does the same job AND
+   PERSISTS -- which neither verb ever did (I.15, now resolved).
+   THE NUMBERS ARE NOT REUSED. A node built before this still answers 0x05 by changing a filter it
+   forgets at the next reboot, so giving 0x05 to something else would make an old node do an
+   unrelated thing with a frame meant for a new one. They are left here, named, as the record. */
+#define IOTDATA_NODE_ACTION_NODE_FILTERS_RETIRED_UPDATE 0x05
+#define IOTDATA_NODE_ACTION_NODE_FILTERS_RETIRED_CLEAR  0x06
 
 /* --- MESH mangement action ------------------------------------------------------------------- */
-#define IOTDATA_NODE_ACTION_MESH_PEERS_UPDATE          0x00 /* args: N x { u16 station, u8 PEER_* }     */
-#define IOTDATA_NODE_ACTION_MESH_PEERS_CLEAR           0x01 /* forget all, re-discover                  */
-#define IOTDATA_NODE_ACTION_MESH_PEERS_DUMP            0x02 /* to the node's own console                */
+#define IOTDATA_NODE_ACTION_MESH_PEERS_UPDATE           0x00 /* args: N x { u16 station, u8 PEER_* }     */
+#define IOTDATA_NODE_ACTION_MESH_PEERS_CLEAR            0x01 /* forget all, re-discover                  */
+#define IOTDATA_NODE_ACTION_MESH_PEERS_DUMP             0x02 /* to the node's own console                */
 
 /*
  * Peer vocabulary. Only NONE exists and probably only ever will -- a peer is discovered, not
@@ -775,7 +845,7 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * Forgetting a neighbour is not the same as blocking it: it may be rediscovered on the next
  * beacon. Use the filter table to keep it out.
  */
-#define IOTDATA_NODE_CONTROL_MESH_PEER_NONE            0x00 /* forget it (may be rediscovered)         */
+#define IOTDATA_NODE_CONTROL_MESH_PEER_NONE             0x00 /* forget it (may be rediscovered)         */
 
 /*
  * Filter vocabulary. A filter is stated per station, and the table is a blacklist until something
@@ -786,17 +856,17 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * FILTERS is a STATUS subject rather than a MESH one, because a filter is not a mesh concept: any
  * node that hears traffic can refuse a station, and a gateway with no mesh has a filter table.
  */
-#define IOTDATA_NODE_CONTROL_NODE_FILTERS_NONE         0x00 /* no filter: remove any entry for it      */
-#define IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK        0x01 /* blacklist: drop this station's frames   */
-#define IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW        0x02 /* whitelist: if any exist, only these     */
+#define IOTDATA_NODE_CONTROL_NODE_FILTERS_NONE          0x00 /* no filter: remove any entry for it      */
+#define IOTDATA_NODE_CONTROL_NODE_FILTERS_BLOCK         0x01 /* blacklist: drop this station's frames   */
+#define IOTDATA_NODE_CONTROL_NODE_FILTERS_ALLOW         0x02 /* whitelist: if any exist, only these     */
 
-#define IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_ALL    0x00
-#define IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_MANUAL 0x01 /* only entries a command put there     */
-#define IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_AUTO   0x02 /* only entries the node added itself    */
+#define IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_ALL     0x00
+#define IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_MANUAL  0x01 /* only entries a command put there     */
+#define IOTDATA_NODE_CONTROL_NODE_FILTERS_SCOPE_AUTO    0x02 /* only entries the node added itself    */
 
 /* One entry of any *_UPDATE argument: u16 station (big-endian) + u8 action. Shared by
    FILTERS_UPDATE and PEERS_UPDATE -- an encoder or decoder divides the argument length by this. */
-#define IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE         3
+#define IOTDATA_NODE_CONTROL_UPDATE_ENTRY_SIZE          3
 
 /* -------------------------------------------------------------------------
  * STATUS keys (0x04)
@@ -828,21 +898,21 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * caller asking only for a table's entries gets no count and that is its own choice to make.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_STATUS_SCOPE_NODE                 0x01 /* the node's scalars, counts included             */
-#define IOTDATA_NODE_STATUS_SCOPE_MESH                 0x02 /* the mesh's scalars, counts included             */
-#define IOTDATA_NODE_STATUS_SCOPE_NODE_PEERS           0x04 /* the node peers table's entries                  */
-#define IOTDATA_NODE_STATUS_SCOPE_FILTERS              0x08 /* the node filters table's entries                */
-#define IOTDATA_NODE_STATUS_SCOPE_MESH_PEERS           0x10 /* the nesg peers table's entries                  */
-#define IOTDATA_NODE_STATUS_SCOPE_CONTENT              0x20 /* the content VOLUME group (§15)                  */
+#define IOTDATA_NODE_STATUS_SCOPE_NODE                  0x01 /* the node's scalars, counts included             */
+#define IOTDATA_NODE_STATUS_SCOPE_MESH                  0x02 /* the mesh's scalars, counts included             */
+#define IOTDATA_NODE_STATUS_SCOPE_NODE_PEERS            0x04 /* the node peers table's entries                  */
+#define IOTDATA_NODE_STATUS_SCOPE_FILTERS               0x08 /* the node filters table's entries                */
+#define IOTDATA_NODE_STATUS_SCOPE_MESH_PEERS            0x10 /* the nesg peers table's entries                  */
+#define IOTDATA_NODE_STATUS_SCOPE_CONTENT               0x20 /* the content VOLUME group (§15)                  */
 /* 0x40 IS THE LAST FREE SYSTEM SCOPE BIT. Six are spent and one remains, which is worth knowing
    before a seventh group is proposed: a group that cannot be selected on its own is a group that
    rides in NODE, and that is a one-way decision once a fleet has shipped. */
-#define IOTDATA_NODE_STATUS_SCOPE_PROPRIETARY          0x80 /* a vendor's own group(s), keys 0x80..0xFF        */
+#define IOTDATA_NODE_STATUS_SCOPE_PROPRIETARY           0x80 /* a vendor's own group(s), keys 0x80..0xFF        */
 /* CONTENT IS IN THE DEFAULT SET, which the table it replaced could never have been: a fixed
    handful of numbers is affordable on a cadence, and the aggregated progress pair is only an
    instrument if it arrives without being asked for. A node with no content module omits the group
    and pays nothing. The bit stays a selector, so `stat content` is still "just those numbers". */
-#define IOTDATA_NODE_STATUS_SCOPE_DEFAULT              (IOTDATA_NODE_STATUS_SCOPE_NODE | IOTDATA_NODE_STATUS_SCOPE_MESH | IOTDATA_NODE_STATUS_SCOPE_CONTENT)
+#define IOTDATA_NODE_STATUS_SCOPE_DEFAULT               (IOTDATA_NODE_STATUS_SCOPE_NODE | IOTDATA_NODE_STATUS_SCOPE_MESH | IOTDATA_NODE_STATUS_SCOPE_CONTENT)
 
 /* WHAT CHANGED, which is STATUS's `specific` vocabulary -- the second narrowing a reporting rule
  * composes with its scope (see SETTINGS). A scope says WHICH PART of the status; this says which
@@ -855,7 +925,7 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * persist its state at all, which is a HEALTH THRESHOLD -- NONE/OK/OVERSIZE/FAILING -- and which
  * nothing used to read until it had already lost something. The others will arrive as modules gain
  * the ability to notice; the numbers are a bitmask so a rule can ask for several. */
-#define IOTDATA_NODE_STATUS_SPECIFIC_PERSIST           0x0001 /* the persistence health crossed a level */
+#define IOTDATA_NODE_STATUS_SPECIFIC_PERSIST            0x0001 /* the persistence health crossed a level */
 
 /* CONFIG's scope, which is one bit and travels the same two ways every scope does: in a REQUEST,
  * selecting what to answer with, and in a RULE, selecting what an unprompted report carries.
@@ -865,16 +935,33 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * about the peers tables: a wire value living in the implementations that happen to use it, where
  * two of them can part company and the header that defines the wire says nothing. A scope is part
  * of a subject's vocabulary, so it belongs here with STATUS's. */
-/* THE ROW ID SPACE, which is the wire's and so is stated here -- twelve bits, carried in the u16
-   `rec` as [id:12][type:4]. It was in iotdata_node_config.h, where the control vocabulary could not
-   see it to refuse an impossible id, and where it read as a property of one module rather than of
-   the format. A ROW ID IS CONFIG'S ADDRESSING UNIT: it is what a selection of config rows names,
-   exactly as a key is for a kvr subject, which is why its width belongs with the protocol. */
-#define IOTDATA_NODE_CONFIG_ID_MAX                     0x0FFFu
-#define IOTDATA_NODE_CONFIG_ID_PROPRIETARY             0x0800u /* the upper half of the id space is the vendor's */
+/* THE ROW ID SPACE, which is the wire's and so is stated here. A ROW ID IS CONFIG'S ADDRESSING UNIT:
+   it is what a selection of config rows names, exactly as a key is for a kvr subject, which is why
+   its width belongs with the protocol.
+ *
+ * IT IS A KVR KEY NOW -- EIGHT BITS (2026-12-06). It was twelve, carried in a u16 `rec` as
+   [id:12][type:4], which made CONFIG the one node TLV that was not a kvr and made its addressing
+   unit the one that needed a mechanism of its own: iotdata_node_select_has_id16() existed for this
+   single caller, and a reporting rule's key window -- one byte of base and one of mask -- could not
+   name a config row at all. One byte fixes both, and 256 rows is more than a device's own table
+   wants; a vendor needing more bundles them inside a key or spends its own value space on a wider
+   id of its own invention, which this protocol neither sees nor interprets.
+ *
+ * AND IT STILL HALVES AT THE TOP BIT, which is principle (a) and was the live question when the
+   width changed. The lower half is where the platform's OFFERED blocks sit -- mesh, mqtt, bbox,
+   content, stat, ddup, down, the radio, the battery -- by convention rather than reservation, the
+   same standing kvr itself has: available to anyone, adopted automatically by no one. The upper half
+   is the device's own and is never claimed, so an application that later adopts an offered block
+   cannot find it sitting on one of its own rows.
+ *
+ * WHAT IT IS NOT, said because the old comment claimed otherwise and the tree disagreed: the lower
+   half is not "reserved and empty". Eighty-two platform rows live there today and the apps that have
+   rows of their own use 0x01..0x04. Nothing has ever been allocated above the halfway mark. */
+#define IOTDATA_NODE_CONFIG_ID_MAX                      0xFFu
+#define IOTDATA_NODE_CONFIG_ID_PROPRIETARY              0x80u /* the upper half of the id space is the vendor's */
 
-#define IOTDATA_NODE_CONFIG_SCOPE_ALL                  0x00 /* the whole table (the default)   */
-#define IOTDATA_NODE_CONFIG_SCOPE_WRITTEN              0x01 /* only the rows the last write named */
+#define IOTDATA_NODE_CONFIG_SCOPE_ALL                   0x00 /* the whole table (the default)   */
+#define IOTDATA_NODE_CONFIG_SCOPE_WRITTEN               0x01 /* only the rows the last write named */
 
 /* THE WORDS FOR THEM, here beside the values rather than in whichever medium wanted them first --
    the same rule the scope itself is here for. A console and a JSON command then spell the scope the
@@ -1171,15 +1258,15 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
 }
 
 /* Reset reasons (STATUS_REASON). A node maps its platform's reason onto these. */
-#define IOTDATA_NODE_REASON_UNKNOWN          0x00
-#define IOTDATA_NODE_REASON_POWER_ON         0x01
-#define IOTDATA_NODE_REASON_SOFTWARE         0x02
-#define IOTDATA_NODE_REASON_WATCHDOG         0x03
-#define IOTDATA_NODE_REASON_BROWNOUT         0x04
-#define IOTDATA_NODE_REASON_PANIC            0x05
-#define IOTDATA_NODE_REASON_DEEPSLEEP        0x06
-#define IOTDATA_NODE_REASON_EXTERNAL         0x07
-#define IOTDATA_NODE_REASON_OTA              0x08
+#define IOTDATA_NODE_REASON_UNKNOWN                    0x00
+#define IOTDATA_NODE_REASON_POWER_ON                   0x01
+#define IOTDATA_NODE_REASON_SOFTWARE                   0x02
+#define IOTDATA_NODE_REASON_WATCHDOG                   0x03
+#define IOTDATA_NODE_REASON_BROWNOUT                   0x04
+#define IOTDATA_NODE_REASON_PANIC                      0x05
+#define IOTDATA_NODE_REASON_DEEPSLEEP                  0x06
+#define IOTDATA_NODE_REASON_EXTERNAL                   0x07
+#define IOTDATA_NODE_REASON_OTA                        0x08
 
 /* -------------------------------------------------------------------------
  * CONFIG keys (0x05) -- the system half is RESERVED and EMPTY
@@ -1233,9 +1320,10 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * it just told a manager.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_SETTINGS_STATION        0x00 /* u16. MUST persist: this is commissioning.        */
-#define IOTDATA_NODE_SETTINGS_REPORT         0x01 /* repeated, one per subject -- see below           */
-#define IOTDATA_NODE_SETTINGS_TOTAL          0x02 /* u8 completeness marker -- see below              */
+#define IOTDATA_NODE_SETTINGS_STATION                  0x00 /* u16. MUST persist: this is commissioning.        */
+#define IOTDATA_NODE_SETTINGS_REPORT                   0x01 /* repeated, one per subject -- see below           */
+#define IOTDATA_NODE_SETTINGS_TOTAL                    0x02 /* u8 completeness marker -- see below              */
+#define IOTDATA_NODE_SETTINGS_FILTER                   0x03 /* repeated, one per filter row -- see below        */
 
 /*
  * A REPORT entry is ONE SUBJECT AND ITS RULES, and a rule is a complete statement rather than a
@@ -1300,8 +1388,52 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
    trigger is followed by a pad byte to align the first u16 -- and conflating the two is a mistake
    that parses by luck for a single rule and then misreads every list of two. The wire number is
    the one that belongs in a protocol header; sizeof() is the other one and says so itself. */
-#define IOTDATA_NODE_SETTINGS_RULE_SIZE      7 /* a rule, except NONE, which is 1 */
-#define IOTDATA_NODE_SETTINGS_REPORT_HEAD    1 /* the subject byte, before the rules */
+#define IOTDATA_NODE_SETTINGS_RULE_SIZE                7 /* a rule, except NONE, which is 1 */
+#define IOTDATA_NODE_SETTINGS_REPORT_HEAD              1 /* the subject byte, before the rules */
+
+/* -------------------------------------------------------------------------
+ * FILTER: WHO THIS NODE WILL ACCEPT A FRAME FROM, as data rather than as a verb (2026-12-06).
+ *
+ *   value = N x [index:u8][station:u16][action:u8]      4 bytes an entry, N derivable from vlen
+ *
+ * AN ENTRY IS ADDRESSED BY ITS INDEX, and that is the whole reason the index exists. The policy was
+ * a verb (FILTERS_UPDATE) carrying `{station, action}` pairs, so the only thing a manager could do
+ * was restate the pairs it wanted; there was no way to say "change this one row" and no way to tell
+ * a swap of one station for another from a write of both (I.14). Matt: *"it makes it more possible
+ * to do discrete changes rather than having to send a whole block update. so a management station
+ * can read and keep track (if it wants) the index+entry and then just individual or in group
+ * delete/add as needed. i think that is more scalable at a very little cost."*
+ *
+ * THE INDEX SPACE HALVES AT ITS TOP BIT, WHICH IS PRINCIPLE (a) AND NOT A CONVENTION OF ITS OWN:
+ *
+ *   0x00..0x7F   the OPERATOR's rows: this setting, persisted, reported, writable over the air
+ *   0x80..0xFF   the APPLICATION's rows, added by its own logic and never written from here
+ *
+ * Matt, on why that is the right split rather than a separate flag: *"the nice thing about the high
+ * bit for auto entries is that it aligns with the idea that high bit is application/vendor specific,
+ * because it is the application/vendor specific logic that has to decide why to add an auto
+ * entry."* So the index CARRIES the manual/auto distinction instead of a byte beside it agreeing
+ * with it -- which is also why STATUS's filter entry spends its fourth byte on the index now and
+ * not on a `source` that could contradict it.
+ *
+ * WRITING IT:
+ *   - action NONE (0x00) CLEARS the row at that index. The vocabulary already had this word -- NONE
+ *     has always meant "no filter: remove any entry for it" -- so a per-entry delete needed no new
+ *     action, only an address to apply it to.
+ *   - action BLOCK or ALLOW SETS the row at that index, replacing whatever was there.
+ *   - an EMPTY value clears every row in the operator's half. It does NOT touch the application's:
+ *     the upper half is never claimed from here, exactly as a proprietary key is not, so "forget
+ *     what you learned" stays the application's own business and has no wire form. That is what
+ *     retiring FILTERS_CLEAR costs, and it is the cost of the principle being real.
+ *   - an entry naming an index at 0x80 or above is IGNORED, not refused, which is the same
+ *     ignore-unknown rule every other key follows. The report afterwards says what took.
+ *
+ * READING IT back returns the operator's rows only, for the same reason: the application's rows are
+ * reported by STATUS, where they are OBSERVATION, and a settings read that returned them would let
+ * a read-modify-write turn what a node learned into policy it must now keep.
+ */
+#define IOTDATA_NODE_SETTINGS_FILTER_ENTRY_SIZE        4
+#define IOTDATA_NODE_SETTINGS_FILTER_INDEX_PROPRIETARY 0x80u
 
 /* -------------------------------------------------------------------------
  * THE UNITS OF A RULE, and the decision about where they live (E3).
@@ -1337,8 +1469,8 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * a sentence in a comment. A change here would break every conversion loudly, which is the whole
  * point of the discipline.
  * ----------------------------------------------------------------------- */
-#define IOTDATA_NODE_SETTINGS_PERIOD_UNIT_S  60u    /* a rule's `period` is MINUTES: this many seconds */
-#define IOTDATA_NODE_SETTINGS_PERIOD_UNIT_MS 60000u /* ...and this many milliseconds, for a tick clock */
+#define IOTDATA_NODE_SETTINGS_PERIOD_UNIT_S            60u    /* a rule's `period` is MINUTES: this many seconds */
+#define IOTDATA_NODE_SETTINGS_PERIOD_UNIT_MS           60000u /* ...and this many milliseconds, for a tick clock */
 
 /* ONE TRIGGER PER RULE, so this is an ENUM and not a bitmask -- which is what makes a u8 enough.
    As a per-subject mask it had to be u16: under the system/proprietary rule a u8 yields exactly
@@ -1346,12 +1478,12 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
    are 0x00..0x7F to grow into and 0x80 up for the implementer, which never fills. A subject that
    reports at startup AND on a period is two rules, and says more that way, because the two can
    carry different scopes. */
-#define IOTDATA_NODE_TRIGGER_NONE            0x00 /* no rule here. On the wire, a one-byte rule.      */
-#define IOTDATA_NODE_TRIGGER_AT_STARTUP      0x01 /* once, at boot; `period` unused                   */
-#define IOTDATA_NODE_TRIGGER_ON_PERIOD       0x02 /* on a cadence; `period` says how often            */
-#define IOTDATA_NODE_TRIGGER_ON_CHANGE       0x03 /* a value that was X is now Y; `period` is a floor */
-#define IOTDATA_NODE_TRIGGER_ON_EVENT        0x04 /* something happened; `specific` says which        */
-#define IOTDATA_NODE_TRIGGER_PROPRIETARY     0x80 /* 0x80 and up is the implementer's                 */
+#define IOTDATA_NODE_TRIGGER_NONE                      0x00 /* no rule here. On the wire, a one-byte rule.      */
+#define IOTDATA_NODE_TRIGGER_AT_STARTUP                0x01 /* once, at boot; `period` unused                   */
+#define IOTDATA_NODE_TRIGGER_ON_PERIOD                 0x02 /* on a cadence; `period` says how often            */
+#define IOTDATA_NODE_TRIGGER_ON_CHANGE                 0x03 /* a value that was X is now Y; `period` is a floor */
+#define IOTDATA_NODE_TRIGGER_ON_EVENT                  0x04 /* something happened; `specific` says which        */
+#define IOTDATA_NODE_TRIGGER_PROPRIETARY               0x80 /* 0x80 and up is the implementer's                 */
 
 /* =======================================================================================
  * THE TWO TABLES, which are here because this is where the vocabularies are DEFINED.
@@ -1905,6 +2037,10 @@ static inline const char *iotdata_node_subject_name(const uint8_t subject) {
         return "node";
     case IOTDATA_NODE_SUBJECT_MESH:
         return "mesh";
+    case IOTDATA_NODE_SUBJECT_RECORDER:
+        return "recorder";
+    case IOTDATA_NODE_SUBJECT_STORE:
+        return "store";
     default:
         return iotdata_node_subject_is_type(subject) ? iotdata_node_tlv_name(subject) : NULL;
     }
@@ -1917,6 +2053,10 @@ static inline int iotdata_node_subject_from_name(const char *const want) {
         return (int)IOTDATA_NODE_SUBJECT_NODE;
     if (_iotdata_node_name_same("mesh", want))
         return (int)IOTDATA_NODE_SUBJECT_MESH;
+    if (_iotdata_node_name_same("recorder", want))
+        return (int)IOTDATA_NODE_SUBJECT_RECORDER;
+    if (_iotdata_node_name_same("store", want))
+        return (int)IOTDATA_NODE_SUBJECT_STORE;
     return iotdata_node_tlv_from_name(want);
 }
 
@@ -1979,11 +2119,18 @@ static inline const iotdata_node_keydef_t *__iotdata_node_tlv_keydef(const uint8
     return NULL;
 }
 
-/* IS THIS TYPE KEYED BY SUBJECT -- true for exactly REQUEST and CONTROL, and the one place the
-   three lookups below have to know it. Named rather than written out twice, so the pair cannot
-   drift apart in one of them. */
+/* IS THIS TYPE KEYED BY SUBJECT -- REQUEST, AND ONLY REQUEST since 2026-12-06. It was the pair of
+   them, and dropping CONTROL is not a tidy-up: a CONTROL key is an APPLICATION's, drawn from a space
+   the protocol knows nothing about, so running it through iotdata_node_subject_name() does not fail
+   to name it -- it names it WRONGLY, with whatever subject happens to share the number.
+   THAT IS NOT HYPOTHETICAL. The relay's one application command is key 0x00, and 0x00 is the
+   RECEIVE TLV, so its CONTROL inventory published as `{"receive":true}` -- a manager reading that
+   JSON is told the node accepts a command it has never heard of, under the name of a report. Caught
+   on hardware the same day the verbs moved out; see iotdata-testing/platform/node/test_13_control.sh.
+   An application key therefore has NO name here, and the callers fall back to `0x%02X`, which is the
+   honest answer: the key's meaning lives in the device's own documentation. */
 static inline bool iotdata_node_tlv_keys_by_subject(const uint8_t type) {
-    return type == IOTDATA_NODE_TLV_REQUEST || type == IOTDATA_NODE_TLV_CONTROL;
+    return type == IOTDATA_NODE_TLV_REQUEST;
 }
 
 static inline const char *iotdata_node_tlv_key_name(const uint8_t type, const uint8_t key) {
@@ -2165,27 +2312,13 @@ static inline bool iotdata_node_select_has_key(const uint8_t *const sel, const s
     return false;
 }
 
-/* DOES THIS SELECTION ADMIT THIS 16-BIT ID? The same question as above for a subject whose
-   addressing unit is WIDER THAN A KEY -- which is what makes the mechanism general rather than
-   kvr-only (2026-11-26).
- *
- * A SELECTION IS A LIST OF THE SUBJECT'S OWN ADDRESSING UNITS, and only the WIDTH differs: a kvr
-   subject's unit is a KEY and is one byte, CONFIG's is a ROW ID and is twelve bits in two bytes,
-   CONTENT's is an OBJECT ID and is three. CONFIG is not kvr at all -- its rows are
-   [id:12][type:4][value] -- and it still takes a selection, because the unit is what a selection
-   names and "kvr" was never the requirement.
- *
- * BIG-ENDIAN PAIRS, as every multi-byte value on this wire is, and an ODD LENGTH ADMITS EVERYTHING
-   rather than guessing at the last byte: a truncated id is not a short id, and answering a
-   half-read question would be worse than answering the unqualified one. */
-static inline bool iotdata_node_select_has_id16(const uint8_t *const sel, const size_t sellen, const uint16_t id) {
-    if (!sel || sellen < 2u || (sellen % 2u))
-        return true;
-    for (size_t i = 0; i + 1u < sellen; i += 2u)
-        if ((uint16_t)(((uint16_t)sel[i] << 8) | sel[i + 1u]) == id)
-            return true;
-    return false;
-}
+/* THERE WAS A SELECTION TEST FOR A 16-BIT ID HERE, and it is gone (2026-12-06).
+   iotdata_node_select_has_id16() existed because CONFIG's addressing unit was a twelve-bit row id in
+   two bytes while every other subject's was a one-byte key, and it had exactly one caller. CONFIG's
+   rows are kvr keys now, so the general mechanism IS the mechanism and this is one less shape for a
+   reader to hold. What it was for is recorded in the row-id note above.
+   Note what did NOT need it even then: CONTENT's object id is three bytes and never took a selection
+   through here -- its requests scope by manifests-or-items, not by id. */
 
 /* WAS ANYTHING ASKED FOR AT ALL -- which is not the same question as "is this key in it", and the
    difference is what lets a builder tell a REFUSAL from an EMPTY ANSWER: a selection naming only
