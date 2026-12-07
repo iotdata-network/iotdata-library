@@ -1325,6 +1325,125 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
 #define IOTDATA_NODE_SETTINGS_TOTAL                    0x02 /* u8 completeness marker -- see below              */
 #define IOTDATA_NODE_SETTINGS_FILTER                   0x03 /* repeated, one per filter row -- see below        */
 
+/* -----------------------------------------------------------------------
+ * SETTINGS, NESTED: CLASSES AND FORMS
+ *
+ * The four keys above are SETTINGS as it was first built -- the protocol's reporting cadences and
+ * not much else -- and they are a flat space because there was little in it. The platform's own
+ * module parameters meanwhile lived in CONFIG, which is the APPLICATION's type (see I.17), and
+ * eighty-odd of them do not belong there. Moving them in flat would need eighty more keys in this
+ * space, which is both unavailable and the wrong shape, so the space gains two levels instead:
+ *
+ *     SETTINGS value = kvr of
+ *         [TOTAL][1][n]                                    about the ANSWER, not about the node
+ *                                                          (and see TOTAL below: what it counts is
+ *                                                          an open question once rows can split)
+ *         [<class>][len][ kvr of  [FORM][1][<form>]        which realisation this is
+ *                                 [<row>][len][value] ...  the rows themselves
+ *                       ]
+ *
+ * A CLASS IS SOMETHING EVERY NODE HAS, EVEN IN DIFFERENT FORMS. That is the whole test for being
+ * one, and it is Matt's: *"yes we have diag, and currently that's bbox. yes we have radio, and
+ * currently that's lora/e22."* So the classes are fixed -- NODE, MESH, DIAG, POWR, GATE, RADI,
+ * STOR -- and are the mandatory part of the node platform. Anything optional, however useful, is
+ * the application's and stays in CONFIG: *"we provide it as an optional extra in the node platform,
+ * but it's not a mandatory part of it, therefore it's not in the request/settings."*
+ *
+ * A FORM NAMES THE CONCRETE REALISATION, whatever kind of thing that happens to be -- a part
+ * (`radi/lora-e22`), a protocol (`gate/mqtt`), a destination (`diag/bbox`, and later `diag/slog` or
+ * `diag/file`), or simply a division of the class's own business (`node/down`). NO abstraction over
+ * the forms is attempted and that is deliberate: *"I don't want to try and figure out an abstract
+ * form that can work for all types, but rather just acknowledge that each type is whatever-it-is
+ * within itself."* A reader that does not know a form skips its rows; it does not have to pretend
+ * they are comparable to another form's.
+ *
+ * THE FORM TRAVELS AS AN ORDINARY KVR ENTRY, three bytes, and not as a bare leading byte. A bare
+ * byte would have been one byte cheaper and would have broken the one property this protocol keeps
+ * everywhere -- that anything carrying a kvr can be walked by anything that knows what a kvr is.
+ * Encoding it in the key with a zero length was considered and declined for the same reason:
+ * *"we could do a bit of trickery ... but i'm not inclined to do that 'hack'."*
+ *
+ * AND IT IS STICKY, which makes a class's kvr a SEQUENCE rather than a set: the FORM entry scopes
+ * every row after it until the next FORM entry or the end of that kvr. So one record can carry two
+ * forms of a class ([FORM=mqtt] rows [FORM=ddup] rows), which is what lets a whole `gate` read be
+ * one record instead of one per form. Three consequences, each a way to get this wrong:
+ *
+ *   A READ-BACK MUST EMIT THE MARKER BEFORE THE ROWS IT SCOPES. Order is meaning here, where
+ *   everywhere else in a kvr it is not.
+ *
+ *   ANYTHING THAT RE-SERIALISES MUST PRESERVE ORDER within a class record.
+ *
+ *   AND A SPLIT MUST RE-EMIT THE ACTIVE MARKER at the head of each piece. A class record may repeat,
+ *   so a class whose rows exceed what one record or one frame can carry is sent as several -- and
+ *   each of them states its own form, because scope ends with the kvr it was declared in. A second
+ *   piece that omits it does not fail; its rows land on the FIRST form, silently.
+ *
+ * FORM 0x00 IS RESERVED AS "THE CLASS ITSELF" and is not a form a node declares. It is what an
+ * inventory answer uses to say a class exists before saying anything about its rows.
+ * ----------------------------------------------------------------------- */
+
+/* THE SPACE HALVES AT 0x40 AND AGAIN AT 0x80, and the first boundary is a protocol-wide convention
+   rather than this space's own arithmetic. Matt's rule, 2026-12-07: *"we should put the classes at
+   0x40, on the general principle that 0x00 to 0x3f is for the node tlv, and even though we only have
+   <0x10 node tlv, lets just play it future safe and leave the whole block like that."* So:
+ *
+ *     0x00..0x3F   keys that mean a NODE TLV, or might one day. Four are allocated (STATION, REPORT,
+ *                  TOTAL, FILTER) and the rest is left alone on purpose -- the TLV types themselves
+ *                  reach nowhere near 0x40, and a space that keeps the block clear can key something
+ *                  BY TLV later without a renumber. REQUEST already draws the line in the same place
+ *                  for the same reason: below 0x40 a subject is a report, at or above it a subsystem.
+ *     0x40..0x7F   the platform's CLASSES. Sixty-four slots against seven classes.
+ *     0x80..0xFF   the device's own, never claimed here, as in every other key space in this tree.
+ *
+ * AND THE NUMBERS AGREE WITH REQUEST'S SUBSYSTEMS DELIBERATELY (Matt, 2026-12-07): *"i think it's
+ * good that we align the numbers between request and settings, so class_node being equivalent on
+ * both is good."* NODE is 0x40 in both and MESH is 0x41 in both, and that is a decision rather than
+ * the coincidence an earlier draft of this comment called it. The two types are then the same
+ * question asked two ways about the same thing: SETTINGS says what `node` is SET TO, REQUEST says
+ * what `node` is TOLD. A class block allocated once serves both.
+ *
+ * REQUEST HAS NOT ADOPTED THE FORM LEVEL YET and its block is not yet fully reconciled -- STORE is
+ * 0x43 over there against POWR here, and RECORDER is the old name for DIAG. See I.24: the shape
+ * change lands after this one, so it can reuse a walker this one has already proven, and the
+ * renumber travels with it rather than twice. */
+#define IOTDATA_NODE_SETTINGS_CLASS_NODE               0x40 /* the node platform itself: ident, down, report, filter */
+#define IOTDATA_NODE_SETTINGS_CLASS_MESH               0x41 /* the mesh engine                                       */
+#define IOTDATA_NODE_SETTINGS_CLASS_DIAG               0x42 /* diagnostics: where they go, and what is captured      */
+#define IOTDATA_NODE_SETTINGS_CLASS_POWR               0x43 /* power: the supply the node runs from                  */
+#define IOTDATA_NODE_SETTINGS_CLASS_GATE               0x44 /* the gateway role, in whatever protocols it speaks      */
+#define IOTDATA_NODE_SETTINGS_CLASS_RADI               0x45 /* the radio, as the part it actually is                 */
+#define IOTDATA_NODE_SETTINGS_CLASS_STOR               0x46 /* storage: what the node holds and serves               */
+#define IOTDATA_NODE_SETTINGS_CLASS_FIRST              IOTDATA_NODE_SETTINGS_CLASS_NODE
+#define IOTDATA_NODE_SETTINGS_CLASS_LAST               IOTDATA_NODE_SETTINGS_CLASS_STOR
+
+/* THE FORM MARKER, in the key space of a CLASS's inner kvr -- not in a form's own row space, which
+   is where a reservation would have been refused ("it won't work in a scenario where we might have
+   more than one table inside a specific form"). At this level there is exactly one table, the forms,
+   so one key says which, and the same key says it for every class -- which is what lets a walker
+   that knows no class find the marker. */
+#define IOTDATA_NODE_SETTINGS_FORM                     0x00 /* u8: the form the rows after it belong to */
+#define IOTDATA_NODE_SETTINGS_FORM_CLASS               0x00 /* "the class itself", for an inventory     */
+
+#define IOTDATA_NODE_SETTINGS_FORM_NODE_IDENT          0x01 /* the station, and what commissions it     */
+#define IOTDATA_NODE_SETTINGS_FORM_NODE_DOWN           0x02 /* the downstream hold TTLs                 */
+#define IOTDATA_NODE_SETTINGS_FORM_NODE_REPORT         0x03 /* the reporting rules, per subject         */
+#define IOTDATA_NODE_SETTINGS_FORM_NODE_FILTER         0x04 /* the station filter policy                */
+
+#define IOTDATA_NODE_SETTINGS_FORM_MESH_CONF           0x01 /* the one mesh there is, named as itself   */
+
+#define IOTDATA_NODE_SETTINGS_FORM_DIAG_BBOX           0x01 /* a destination: the blackbox recorder     */
+#define IOTDATA_NODE_SETTINGS_FORM_DIAG_CATS           0x02 /* NOT a destination: what is captured      */
+
+#define IOTDATA_NODE_SETTINGS_FORM_POWR_BATT           0x01 /* a battery, where there is one            */
+
+#define IOTDATA_NODE_SETTINGS_FORM_GATE_MQTT           0x01 /* a protocol                               */
+#define IOTDATA_NODE_SETTINGS_FORM_GATE_DDUP           0x02 /* another protocol, beside it not under it */
+#define IOTDATA_NODE_SETTINGS_FORM_GATE_STAT           0x03 /* the gateway's own publish cadences, media-agnostic */
+
+#define IOTDATA_NODE_SETTINGS_FORM_RADI_LORA_E22       0x01 /* the part, not an interface over it       */
+
+#define IOTDATA_NODE_SETTINGS_FORM_STOR_CONTENT        0x01 /* manifests, offers and what may be kept   */
+
 /*
  * A REPORT entry is ONE SUBJECT AND ITS RULES, and a rule is a complete statement rather than a
  * field of a shared row:
@@ -1383,6 +1502,18 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * the loss of the first fragment. That is lighter than PARTIAL and sufficient here because each
  * record names its own subject: a reader needs no cursor and no ordering, only a way to know when
  * it is done.
+ *
+ * SO IT COUNTS ROWS, AND NOT RECORDS (decided 2026-12-07, with the nested space). Counting
+ * top-level RECORDS stops working the moment a class's rows are split to fit: how many records an
+ * answer takes is then decided by the packer, so the sender could not state the figure until it had
+ * finished packing -- and the whole point of TOTAL is to be in the FIRST fragment. A ROW count has
+ * no such problem, because it is a property of the node's data and not of how that data was
+ * divided, so it is known before any packing begins.
+ *
+ * AND IT SUBSUMES THE OLD MEANING RATHER THAN REPLACING IT: a report record becomes one row of
+ * `node/report` under the lift, so "subject records in the whole answer" and "rows in the whole
+ * answer" are the same number today and stay the right number afterwards. Nothing about the
+ * computation changes until there are rows that are not report records. See I.17.
  */
 /* SEVEN ON THE WIRE: a trigger byte and three u16. In RAM the same rule is EIGHT, because the
    trigger is followed by a pad byte to align the first u16 -- and conflating the two is a mistake
@@ -1803,6 +1934,283 @@ static inline uint16_t iotdata_node_settings_get_u16(const uint8_t *const b, con
 }
 
 /* -------------------------------------------------------------------------
+ * THE CLASS AND FORM VOCABULARY
+ *
+ * Here and not in the settings module, for the same reason every other key name is here: the
+ * GATEWAY needs these names and compiles none of the node's modules. A name table is what turns a
+ * byte off the air into something an operator can read, and what turns what they typed back into a
+ * byte -- so both directions are driven off ONE table per class and there is no second list to
+ * drift. The hard way to learn that is a key defined with no row in its table, which renders as hex
+ * on one side and resolves to nothing on the other; it has happened once in this tree already.
+ *
+ * THE ROW LEVEL IS DELIBERATELY NOT HERE. A row's name, width, bounds and validator belong to the
+ * table the application spliced together at build time, which is CONFIG's X-macro and is the
+ * platform's. So this header resolves `diag/bbox` and stops: the third component is looked up by
+ * whoever holds the rows. That split is the layering, not an omission -- the library knows the
+ * protocol's shape, the platform knows what a particular node is made of.
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t id;
+    const char *name;
+} iotdata_node_settings_named_t;
+
+static const iotdata_node_settings_named_t iotdata_node_settings_classes[] = {
+    { IOTDATA_NODE_SETTINGS_CLASS_NODE, "node" }, { IOTDATA_NODE_SETTINGS_CLASS_MESH, "mesh" }, { IOTDATA_NODE_SETTINGS_CLASS_DIAG, "diag" }, { IOTDATA_NODE_SETTINGS_CLASS_POWR, "powr" },
+    { IOTDATA_NODE_SETTINGS_CLASS_GATE, "gate" }, { IOTDATA_NODE_SETTINGS_CLASS_RADI, "radi" }, { IOTDATA_NODE_SETTINGS_CLASS_STOR, "stor" },
+};
+
+static const iotdata_node_settings_named_t iotdata_node_settings_forms_node[] = {
+    { IOTDATA_NODE_SETTINGS_FORM_NODE_IDENT, "ident" },
+    { IOTDATA_NODE_SETTINGS_FORM_NODE_DOWN, "down" },
+    { IOTDATA_NODE_SETTINGS_FORM_NODE_REPORT, "report" },
+    { IOTDATA_NODE_SETTINGS_FORM_NODE_FILTER, "filter" },
+};
+static const iotdata_node_settings_named_t iotdata_node_settings_forms_mesh[] = {
+    { IOTDATA_NODE_SETTINGS_FORM_MESH_CONF, "conf" },
+};
+static const iotdata_node_settings_named_t iotdata_node_settings_forms_diag[] = {
+    { IOTDATA_NODE_SETTINGS_FORM_DIAG_BBOX, "bbox" },
+    { IOTDATA_NODE_SETTINGS_FORM_DIAG_CATS, "cats" },
+};
+static const iotdata_node_settings_named_t iotdata_node_settings_forms_powr[] = {
+    { IOTDATA_NODE_SETTINGS_FORM_POWR_BATT, "batt" },
+};
+static const iotdata_node_settings_named_t iotdata_node_settings_forms_gate[] = {
+    { IOTDATA_NODE_SETTINGS_FORM_GATE_MQTT, "mqtt" },
+    { IOTDATA_NODE_SETTINGS_FORM_GATE_DDUP, "ddup" },
+    { IOTDATA_NODE_SETTINGS_FORM_GATE_STAT, "stat" },
+};
+/* The part, spelled as the part. Longer than four characters, and that is the right trade: a name
+   that says `lora` would be a claim about a family this tree has not made portable, and one that
+   said `radio` would say nothing at all. */
+static const iotdata_node_settings_named_t iotdata_node_settings_forms_radi[] = {
+    { IOTDATA_NODE_SETTINGS_FORM_RADI_LORA_E22, "lora-e22" },
+};
+static const iotdata_node_settings_named_t iotdata_node_settings_forms_stor[] = {
+    { IOTDATA_NODE_SETTINGS_FORM_STOR_CONTENT, "content" },
+};
+
+/* The forms of one class, or NULL for a key that is not a class. The count comes out with them, so
+   a caller can enumerate without a sentinel row and without knowing any class by name. */
+static inline const iotdata_node_settings_named_t *iotdata_node_settings_forms(const uint8_t class_, size_t *const count) {
+#define IOTDATA_NODE_SETTINGS_FORMS_RET(t) \
+    do { \
+        if (count) \
+            *count = sizeof(t) / sizeof((t)[0]); \
+        return (t); \
+    } while (0)
+    switch (class_) {
+    case IOTDATA_NODE_SETTINGS_CLASS_NODE:
+        IOTDATA_NODE_SETTINGS_FORMS_RET(iotdata_node_settings_forms_node);
+    case IOTDATA_NODE_SETTINGS_CLASS_MESH:
+        IOTDATA_NODE_SETTINGS_FORMS_RET(iotdata_node_settings_forms_mesh);
+    case IOTDATA_NODE_SETTINGS_CLASS_DIAG:
+        IOTDATA_NODE_SETTINGS_FORMS_RET(iotdata_node_settings_forms_diag);
+    case IOTDATA_NODE_SETTINGS_CLASS_POWR:
+        IOTDATA_NODE_SETTINGS_FORMS_RET(iotdata_node_settings_forms_powr);
+    case IOTDATA_NODE_SETTINGS_CLASS_GATE:
+        IOTDATA_NODE_SETTINGS_FORMS_RET(iotdata_node_settings_forms_gate);
+    case IOTDATA_NODE_SETTINGS_CLASS_RADI:
+        IOTDATA_NODE_SETTINGS_FORMS_RET(iotdata_node_settings_forms_radi);
+    case IOTDATA_NODE_SETTINGS_CLASS_STOR:
+        IOTDATA_NODE_SETTINGS_FORMS_RET(iotdata_node_settings_forms_stor);
+    default:
+        if (count)
+            *count = 0;
+        return NULL;
+    }
+#undef IOTDATA_NODE_SETTINGS_FORMS_RET
+}
+
+/* A CLASS KEY, OR NOT ONE. Asked as a predicate rather than written out as a range comparison at
+   each site, because the two halves of the space are a protocol rule and not an arithmetic
+   coincidence -- and because a device's own class (0x80 and up) must answer false here without
+   every caller having to remember why. */
+static inline bool iotdata_node_settings_key_is_class(const uint8_t key) {
+    return iotdata_node_settings_forms(key, NULL) != NULL;
+}
+
+static inline const char *iotdata_node_settings_class_name(const uint8_t class_) {
+    for (size_t i = 0; i < sizeof(iotdata_node_settings_classes) / sizeof(iotdata_node_settings_classes[0]); i++)
+        if (iotdata_node_settings_classes[i].id == class_)
+            return iotdata_node_settings_classes[i].name;
+    return NULL;
+}
+
+static inline const char *iotdata_node_settings_form_name(const uint8_t class_, const uint8_t form) {
+    size_t n = 0;
+    const iotdata_node_settings_named_t *const t = iotdata_node_settings_forms(class_, &n);
+    for (size_t i = 0; t != NULL && i < n; i++)
+        if (t[i].id == form)
+            return t[i].name;
+    return NULL;
+}
+
+/* Name to byte, for both levels. `len` rather than a NUL lets a caller hand over one component of a
+   path it has not copied out -- `diag/bbox` is resolved by pointing at each piece in turn, with no
+   buffer and no truncation to get wrong. Returns 0, which is a class key no space allocates and the
+   form reserved for "the class itself", so a failed lookup cannot be mistaken for a real one. */
+static inline uint8_t iotdata_node_settings_class_by_name(const char *const name, const size_t len) {
+    for (size_t i = 0; name != NULL && i < sizeof(iotdata_node_settings_classes) / sizeof(iotdata_node_settings_classes[0]); i++)
+        if (strlen(iotdata_node_settings_classes[i].name) == len && strncmp(iotdata_node_settings_classes[i].name, name, len) == 0)
+            return iotdata_node_settings_classes[i].id;
+    return 0u;
+}
+
+static inline uint8_t iotdata_node_settings_form_by_name(const uint8_t class_, const char *const name, const size_t len) {
+    size_t n = 0;
+    const iotdata_node_settings_named_t *const t = iotdata_node_settings_forms(class_, &n);
+    for (size_t i = 0; t != NULL && name != NULL && i < n; i++)
+        if (strlen(t[i].name) == len && strncmp(t[i].name, name, len) == 0)
+            return t[i].id;
+    return 0u;
+}
+
+/* -------------------------------------------------------------------------
+ * A PATH: `class[/form[/row]]`
+ *
+ * One grammar, parsed in one place, so what an operator types at a console, what a gateway puts in
+ * a command and what a node prints back are the same three words in the same order. The ROW is
+ * returned UNRESOLVED -- a pointer into the caller's own string -- because this header does not hold
+ * the row table; see the note above. A path naming only a class, or only a class and a form, is not
+ * an error but a NARROWING, which is what a read asks with.
+ * ------------------------------------------------------------------------- */
+
+#define IOTDATA_NODE_SETTINGS_PATH_SEP '/'
+
+typedef struct {
+    uint8_t class_;  /* never 0 on success                                                   */
+    uint8_t form;    /* FORM_CLASS when the path stopped at the class                        */
+    const char *row; /* NULL when the path stopped at or above the row                        */
+    size_t row_len;
+} iotdata_node_settings_path_t;
+
+static inline bool iotdata_node_settings_path_parse(const char *const path, iotdata_node_settings_path_t *const out) {
+    if (path == NULL || out == NULL)
+        return false;
+    *out = (iotdata_node_settings_path_t){ 0 };
+    const char *p = path, *e = strchr(p, IOTDATA_NODE_SETTINGS_PATH_SEP);
+    size_t n = (e != NULL) ? (size_t)(e - p) : strlen(p);
+    if ((out->class_ = iotdata_node_settings_class_by_name(p, n)) == 0u)
+        return false; /* not a class: nothing below it can be resolved either */
+    if (e == NULL)
+        return true; /* `diag` -- the whole class */
+    p = e + 1;
+    e = strchr(p, IOTDATA_NODE_SETTINGS_PATH_SEP);
+    n = (e != NULL) ? (size_t)(e - p) : strlen(p);
+    if ((out->form = iotdata_node_settings_form_by_name(out->class_, p, n)) == 0u)
+        return false; /* a form this class does not have: refuse rather than widen to the class */
+    if (e == NULL)
+        return true; /* `diag/bbox` -- the whole form */
+    out->row = e + 1;
+    out->row_len = strlen(out->row);
+    return out->row_len > 0u; /* a trailing separator named a row and then did not */
+}
+
+/* One bounded append, written out by hand because THIS HEADER HAS NO <stdio.h> and is not going to
+   acquire one for a path: the only other formatter here is a macro (IOTDATA_NODE_STR_APPEND) for
+   exactly that reason -- a macro body costs the includer nothing until it is used, an inline
+   function's does not. Always leaves room for the terminator. */
+static inline size_t __iotdata_node_path_cat(char *const buf, const size_t size, size_t at, const char *s) {
+    for (; s != NULL && *s != '\0' && at + 1u < size; s++)
+        buf[at++] = *s;
+    return at;
+}
+
+/* The same path, written out. `row` is the caller's name for the third component, or NULL to stop at
+   the form; a form this class does not have prints as the class alone, so a path is never printed
+   with a component that would not parse back. An unknown class prints as hex -- honest, rather than
+   guessed at, which is the rule everywhere else a key has no name. */
+static inline const char *iotdata_node_settings_path_fmt(const uint8_t class_, const uint8_t form, const char *const row, char *const buf, const size_t size) {
+    if (buf == NULL || size == 0u)
+        return "";
+    size_t at = 0u;
+    const char *const cn = iotdata_node_settings_class_name(class_);
+    if (cn == NULL) {
+        const char hex[] = "0123456789ABCDEF";
+        const char h[5] = { '0', 'x', hex[(class_ >> 4) & 0x0Fu], hex[class_ & 0x0Fu], '\0' };
+        at = __iotdata_node_path_cat(buf, size, at, h);
+    } else {
+        at = __iotdata_node_path_cat(buf, size, at, cn);
+        const char *const fn = iotdata_node_settings_form_name(class_, form);
+        if (fn != NULL) {
+            if (at + 1u < size)
+                buf[at++] = IOTDATA_NODE_SETTINGS_PATH_SEP;
+            at = __iotdata_node_path_cat(buf, size, at, fn);
+            if (row != NULL) {
+                if (at + 1u < size)
+                    buf[at++] = IOTDATA_NODE_SETTINGS_PATH_SEP;
+                at = __iotdata_node_path_cat(buf, size, at, row);
+            }
+        }
+    }
+    buf[at] = '\0';
+    return buf;
+}
+
+/* The longest path this vocabulary can produce, plus its terminator, so a caller's buffer is sized
+   by the tables rather than by a number somebody guessed: 4 for a class, 8 for the longest form
+   (`lora-e22`), two separators, and a row name's own ceiling. */
+#define IOTDATA_NODE_SETTINGS_PATH_MAX 64
+
+/* -------------------------------------------------------------------------
+ * WALKING A CLASS RECORD, with the form marker applied
+ *
+ * ONE implementation of the sticky rule, because the rule is the thing that gets reimplemented
+ * slightly differently in three places and then disagrees: a node applying a write, a gateway
+ * rendering an answer, and a console printing one all have to scope rows by the marker that preceded
+ * them, and all three are a `while (kvr_next)` loop that is three lines away from being right.
+ *
+ * The marker is CONSUMED here -- walk_next() returns rows only -- and the current scope is read off
+ * the walker. So a caller cannot forget to handle the marker, and cannot handle it as if it were a
+ * row of the form it introduces.
+ *
+ * AN UNREADABLE MARKER STOPS THE WALK. That is the one place where this protocol's usual "skip what
+ * you do not understand" is the wrong answer, and it is worth being exact about why: skipping an
+ * unknown ROW loses that row, which is the cost of forward compatibility and is paid knowingly.
+ * Skipping an unreadable MARKER does not lose anything -- it MISDIRECTS everything after it, onto
+ * whichever form was in scope before. A corrupt byte that should have cost one row would instead
+ * write another form's rows with this one's values. So the walk ends and says so, and the caller
+ * refuses the record rather than applying the part it thinks it understood.
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    const uint8_t *buf;
+    size_t len, cur;
+    uint8_t class_;
+    uint8_t form; /* FORM_CLASS until the record declares one                                 */
+    bool bad;     /* the walk stopped on an unreadable form marker, not at the end            */
+} iotdata_node_settings_walk_t;
+
+static inline void iotdata_node_settings_walk_init(iotdata_node_settings_walk_t *const w, const uint8_t class_, const uint8_t *const buf, const size_t len) {
+    *w = (iotdata_node_settings_walk_t){ .buf = buf, .len = len, .cur = 0u, .class_ = class_, .form = IOTDATA_NODE_SETTINGS_FORM_CLASS, .bad = false };
+}
+
+static inline bool iotdata_node_settings_walk_next(iotdata_node_settings_walk_t *const w, uint8_t *const row, const uint8_t **const val, uint8_t *const vlen) {
+    uint8_t k = 0, n = 0;
+    const uint8_t *v = NULL;
+    while (!w->bad && iotdata_kvr_next(w->buf, w->len, &w->cur, &k, &v, &n)) {
+        if (k == IOTDATA_NODE_SETTINGS_FORM) {
+            if (n != 1u) {
+                w->bad = true; /* see above: this is misdirection, not loss */
+                return false;
+            }
+            w->form = v[0];
+            continue;
+        }
+        if (row)
+            *row = k;
+        if (val)
+            *val = v;
+        if (vlen)
+            *vlen = n;
+        return true;
+    }
+    return false;
+}
+
+/* -------------------------------------------------------------------------
  * DIAGNOSTICS keys (0x06)
  *
  * TYPE says what the accompanying DATA is (which record set, or which slice of it); DATA carries
@@ -1968,6 +2376,13 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_settings[] = {
        would have to be the maximum and a subject with one rule would pay for eight. */
     { IOTDATA_NODE_SETTINGS_REPORT, IOTDATA_NODE_WIDTH_VARIABLE, "report" },
     { IOTDATA_NODE_SETTINGS_TOTAL, 1, "total" },
+    /* VARIABLE, like `report`, and for the same reason: as many 4-byte rows as the policy carries,
+       where an empty value clears it. ADDED 2026-12-06, LATE -- the key was defined and the policy
+       was live on hardware for a day with no row here, so a published policy rendered as "0x03" and
+       `sett filter` resolved to nothing. The WRITE path hid it: the gateway hand-parses `filter=` in
+       ctrl_settings_build, so the only broken direction was reading, which nothing asserted. A key
+       defined without its keydef is invisible to every name-driven path at once. */
+    { IOTDATA_NODE_SETTINGS_FILTER, IOTDATA_NODE_WIDTH_VARIABLE, "filter" },
 };
 
 static const iotdata_node_keydef_t iotdata_node_tlv_keys_diagnostics[] = {

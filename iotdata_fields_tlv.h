@@ -211,11 +211,20 @@ static inline bool iotdata_tlv_key_is_system(const uint8_t key) {
 
 /* --- kvr: build ---------------------------------------------------------- */
 
+/* How deep a kvr may nest while being built. TWO is the shape the node protocol uses -- an outer
+   record whose value is itself a kvr -- and the third would be a design worth arguing about rather
+   than a limit worth raising. */
+#ifndef IOTDATA_KVR_NEST_MAX
+#define IOTDATA_KVR_NEST_MAX 2
+#endif
+
 typedef struct {
     uint8_t *buf;
     size_t size;
     size_t len;
-    bool overflow; /* sticky: a single check after the last add is enough */
+    bool overflow;                   /* sticky: a single check after the last add is enough     */
+    uint8_t nest;                    /* open() without a close() yet                            */
+    size_t at[IOTDATA_KVR_NEST_MAX]; /* where each open record's VALUE starts                   */
 } iotdata_kvr_t;
 
 static inline void iotdata_kvr_init(iotdata_kvr_t *const kv, uint8_t *const buf, const size_t size) {
@@ -223,6 +232,7 @@ static inline void iotdata_kvr_init(iotdata_kvr_t *const kv, uint8_t *const buf,
     kv->size = size;
     kv->len = 0;
     kv->overflow = !(buf);
+    kv->nest = 0;
 }
 static inline bool iotdata_kvr_add(iotdata_kvr_t *const kv, const uint8_t key, const void *const val, const uint8_t vlen) {
     if (kv->overflow || kv->len + 2u + (size_t)vlen > kv->size) {
@@ -262,6 +272,62 @@ static inline bool iotdata_kvr_add_str(iotdata_kvr_t *const kv, const uint8_t ke
 }
 static inline bool iotdata_kvr_add_buf(iotdata_kvr_t *const kv, const uint8_t key, const uint8_t *const val, const uint8_t vlen) {
     return iotdata_kvr_add(kv, key, val, vlen);
+}
+
+/* --- kvr: a record whose VALUE is another kvr ----------------------------------------------------
+ *
+ * A kvr value is bytes, so a kvr nests with no help from here -- a reader just calls
+ * iotdata_kvr_next() on the value it was handed. What needs help is BUILDING one, because the outer
+ * record's length is not known until the inner records have been written.
+ *
+ *     iotdata_kvr_open(&kv, CLASS);          [key][  ?  ]
+ *     iotdata_kvr_add_u8(&kv, FORM, form);   [key][  ?  ][FORM][1][form]
+ *     iotdata_kvr_add_u16(&kv, ROW, value);  ...
+ *     iotdata_kvr_close(&kv);                [key][ len ][...]
+ *
+ * SO THE INNER RECORDS ARE WRITTEN ONCE, IN PLACE. The alternative is a scratch buffer per level
+ * and a copy at the end, which costs 255 bytes of stack or static on a node that has neither to
+ * spare, and -- worse -- is not re-entrant, so one builder could not be used for two nodes.
+ * Back-filling one byte costs nothing and has neither problem.
+ *
+ * AN INNER KVR OVER 255 BYTES IS AN OVERFLOW, not a silent truncation: a value's length is one byte,
+ * so what the caller asked for cannot be said. close() refuses and the flag is sticky, which is the
+ * signal to emit fewer records and send the rest in another record of the same key -- the protocol
+ * admits a class appearing more than once, exactly so this is always possible.
+ * ------------------------------------------------------------------------------------------------- */
+
+static inline bool iotdata_kvr_open(iotdata_kvr_t *const kv, const uint8_t key) {
+    if (kv->overflow || kv->nest >= (uint8_t)IOTDATA_KVR_NEST_MAX || kv->len + 2u > kv->size) {
+        kv->overflow = true;
+        return false;
+    }
+    kv->buf[kv->len++] = key;
+    kv->buf[kv->len++] = 0u; /* the length: not knowable yet, written by close() */
+    kv->at[kv->nest++] = kv->len;
+    return true;
+}
+
+static inline bool iotdata_kvr_close(iotdata_kvr_t *const kv) {
+    if (kv->nest == 0u) {
+        kv->overflow = true; /* a close with no open: the caller's bookkeeping is wrong, say so */
+        return false;
+    }
+    const size_t start = kv->at[--kv->nest], inner = kv->len - start;
+    /* CHECKED BEFORE THE BYTE IS WRITTEN, so a refused close leaves no plausible-looking length
+       behind for a reader to walk into. */
+    if (kv->overflow || inner > 255u) {
+        kv->overflow = true;
+        return false;
+    }
+    kv->buf[start - 1u] = (uint8_t)inner;
+    return true;
+}
+
+/* Did every open get its close? Worth asking once before a built kvr is handed anywhere, because an
+   unclosed record carries a length of zero and reads as an empty one -- true of the bytes, and a lie
+   about what the caller meant. */
+static inline bool iotdata_kvr_balanced(const iotdata_kvr_t *const kv) {
+    return kv->nest == 0u;
 }
 
 /* --- kvr: walk ----------------------------------------------------------- */

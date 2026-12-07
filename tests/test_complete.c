@@ -769,6 +769,89 @@ static void test_kv_raw_round_trip(void) {
     PASS();
 }
 
+/* A kvr NESTED inside a kvr, which is how SETTINGS addresses a class and a form. The outer record's
+   length is not known until the inner records are written, so open() reserves the byte and close()
+   fills it in -- and the reader needs nothing new at all, because a value is bytes and kvr_next()
+   already walks bytes. */
+static void test_kv_raw_nested(void) {
+    TEST("kvr nesting: open/close, and the reader needs no help");
+
+    uint8_t buf[128];
+    iotdata_kvr_t kv;
+    iotdata_kvr_init(&kv, buf, sizeof(buf));
+    ASSERT_TRUE(iotdata_kvr_add_u8(&kv, IOTDATA_NODE_SETTINGS_TOTAL, 2), "a plain record beside the nested ones");
+    ASSERT_TRUE(iotdata_kvr_open(&kv, IOTDATA_NODE_SETTINGS_CLASS_DIAG), "open a class");
+    ASSERT_TRUE(iotdata_kvr_add_u8(&kv, IOTDATA_NODE_SETTINGS_FORM, IOTDATA_NODE_SETTINGS_FORM_DIAG_BBOX), "declare the form");
+    ASSERT_TRUE(iotdata_kvr_add_u32(&kv, 0x01, 65536u), "a row");
+    ASSERT_TRUE(iotdata_kvr_add_u8(&kv, IOTDATA_NODE_SETTINGS_FORM, IOTDATA_NODE_SETTINGS_FORM_DIAG_CATS), "a SECOND form in the same record");
+    ASSERT_TRUE(iotdata_kvr_add_str(&kv, 0x02, "LC,MSH"), "and its row");
+    ASSERT_TRUE(iotdata_kvr_close(&kv), "close");
+    ASSERT_TRUE(!kv.overflow && iotdata_kvr_balanced(&kv), "balanced, and nothing overflowed");
+
+    /* THE OUTER WALK sees two records: a flat one and a class whose value is itself a kvr. */
+    size_t cur = 0;
+    uint8_t k, n;
+    const uint8_t *v;
+    ASSERT_TRUE(iotdata_kvr_next(buf, kv.len, &cur, &k, &v, &n), "outer 1");
+    ASSERT_TRUE(k == IOTDATA_NODE_SETTINGS_TOTAL && !iotdata_node_settings_key_is_class(k), "the flat record is not a class");
+    ASSERT_TRUE(iotdata_kvr_next(buf, kv.len, &cur, &k, &v, &n), "outer 2");
+    ASSERT_TRUE(k == IOTDATA_NODE_SETTINGS_CLASS_DIAG && iotdata_node_settings_key_is_class(k), "and the second one is");
+    ASSERT_TRUE(!iotdata_kvr_next(buf, kv.len, &cur, &k, &v, &n), "two records in all: the inner ones are inside the second");
+
+    /* THE INNER WALK, through the walker that applies the sticky form -- the marker is consumed and
+       never handed back as a row, so a caller cannot mistake it for one. */
+    iotdata_node_settings_walk_t w;
+    iotdata_node_settings_walk_init(&w, k, v, n);
+    uint8_t row = 0, rlen = 0;
+    const uint8_t *rval = NULL;
+    ASSERT_TRUE(iotdata_node_settings_walk_next(&w, &row, &rval, &rlen), "inner 1");
+    ASSERT_TRUE(row == 0x01 && w.form == IOTDATA_NODE_SETTINGS_FORM_DIAG_BBOX, "the first row is scoped to the form declared before it");
+    ASSERT_EQ(iotdata_kvr_u32(rval, rlen, 0), 65536u, "and carries its value");
+    ASSERT_TRUE(iotdata_node_settings_walk_next(&w, &row, &rval, &rlen), "inner 2");
+    ASSERT_TRUE(row == 0x02 && w.form == IOTDATA_NODE_SETTINGS_FORM_DIAG_CATS, "AND THE SECOND ROW MOVED FORM, which is the whole of the sticky rule");
+    ASSERT_TRUE(!iotdata_node_settings_walk_next(&w, &row, &rval, &rlen) && !w.bad, "then the end, cleanly");
+
+    /* AN UNREADABLE MARKER STOPS THE WALK, where an unknown ROW would merely be skipped. The
+       difference is not pedantry: skipping a row loses that row, skipping a marker MISDIRECTS every
+       row after it onto whichever form was in scope before. */
+    uint8_t bad[32];
+    iotdata_kvr_t kb;
+    iotdata_kvr_init(&kb, bad, sizeof(bad));
+    (void)iotdata_kvr_add_u8(&kb, IOTDATA_NODE_SETTINGS_FORM, IOTDATA_NODE_SETTINGS_FORM_GATE_MQTT);
+    (void)iotdata_kvr_add_u8(&kb, 0x05, 9);
+    (void)iotdata_kvr_add_u16(&kb, IOTDATA_NODE_SETTINGS_FORM, 0x0102); /* two bytes: not a form */
+    (void)iotdata_kvr_add_u8(&kb, 0x06, 9);
+    iotdata_node_settings_walk_init(&w, IOTDATA_NODE_SETTINGS_CLASS_GATE, bad, kb.len);
+    ASSERT_TRUE(iotdata_node_settings_walk_next(&w, &row, &rval, &rlen) && row == 0x05, "the rows before it walk normally");
+    ASSERT_TRUE(!iotdata_node_settings_walk_next(&w, &row, &rval, &rlen), "and then the walk STOPS");
+    ASSERT_TRUE(w.bad, "saying why, so the caller refuses the record instead of applying half of it");
+
+    /* AN INNER RECORD OVER 255 BYTES CANNOT BE SAID, so close() refuses rather than truncating: the
+       signal to emit fewer rows and send the rest as another record of the same class. */
+    uint8_t big[512];
+    iotdata_kvr_t kg;
+    iotdata_kvr_init(&kg, big, sizeof(big));
+    ASSERT_TRUE(iotdata_kvr_open(&kg, IOTDATA_NODE_SETTINGS_CLASS_MESH), "open");
+    for (int i = 0; i < 42; i++)
+        (void)iotdata_kvr_add_u32(&kg, (uint8_t)i, 0u); /* 42 * 6 == 252 */
+    (void)iotdata_kvr_add_u8(&kg, 0xFE, 0u);            /* + 3 == 255, the largest value there is */
+    ASSERT_TRUE(iotdata_kvr_close(&kg) && !kg.overflow, "exactly 255 bytes of rows fits: the boundary is not off by one");
+    iotdata_kvr_init(&kg, big, sizeof(big));
+    ASSERT_TRUE(iotdata_kvr_open(&kg, IOTDATA_NODE_SETTINGS_CLASS_MESH), "open again");
+    for (int i = 0; i < 43; i++)
+        (void)iotdata_kvr_add_u32(&kg, (uint8_t)i, 0u); /* 43 * 6 == 258, which a length byte cannot say */
+    ASSERT_TRUE(!iotdata_kvr_close(&kg) && kg.overflow, "one row more: refused, and the flag is sticky");
+    ASSERT_EQ(big[1], 0u, "and no plausible-looking length was left behind for a reader to walk into");
+
+    /* AND THE BOOKKEEPING IS CHECKED BOTH WAYS. An unclosed record carries a length of zero, which
+       reads as an empty one -- true of the bytes and a lie about what the caller meant. */
+    iotdata_kvr_t ku;
+    iotdata_kvr_init(&ku, buf, sizeof(buf));
+    ASSERT_TRUE(iotdata_kvr_open(&ku, IOTDATA_NODE_SETTINGS_CLASS_STOR) && !iotdata_kvr_balanced(&ku), "an open record is not balanced");
+    ASSERT_TRUE(!iotdata_kvr_close(&(iotdata_kvr_t){ .buf = buf, .size = sizeof(buf), .nest = 0u }), "and a close with no open is refused");
+    PASS();
+}
+
 static void test_kv_raw_robustness(void) {
     TEST("kvr width mismatch, unknown-key skip, overflow, truncation");
 
@@ -958,6 +1041,80 @@ static void test_node_definitions(void) {
        application key. An application command is addressed by its NUMBER (`ctrl-send 0x00=03`). */
     ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_CONTROL, "node"), -1, "while CONTROL resolves no name: an application key has a number, not a word");
     ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_REQUEST, "nonesuch"), -1, "a word that is no subject resolves to nothing");
+
+    /* EVERY DECLARED SETTINGS KEY HAS A KEYDEF, which is not a tautology -- `filter` was defined as
+       key 0x03 and used on hardware for a day with no row in the table, so a published policy
+       rendered as "0x03" and `sett filter` resolved to nothing. Only the READ direction broke,
+       because the gateway hand-parses `filter=` on the write side, and nothing asserted the read.
+       A key without its keydef is invisible to every name-driven path at once. */
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_STATION), "station"), "settings key: station");
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_REPORT), "report"), "settings key: report");
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_TOTAL), "total"), "settings key: total");
+    ASSERT_TRUE(_name_is(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_SETTINGS, IOTDATA_NODE_SETTINGS_FILTER), "filter"), "settings key: filter -- the one that was missing");
+    ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_SETTINGS, "filter"), (int)IOTDATA_NODE_SETTINGS_FILTER, "and it resolves BY NAME, which is the direction that was broken");
+    /* AND SETTINGS NAMES ITS OWN KEYS, never through the subject vocabulary. This is what makes a
+       SETTINGS key space independent of the subject space: `diag` as a settings key could never
+       collide with DIAGNOSTICS as a subject, because these two tables are not the same table. */
+    ASSERT_TRUE(!iotdata_node_tlv_keys_by_subject(IOTDATA_NODE_TLV_SETTINGS), "SETTINGS keys are its own, not subjects");
+
+    /* THE CLASS AND FORM VOCABULARY, both directions off one table per class -- which is the whole
+       point of there being one table: `filter` proved that a name resolvable in one direction and
+       not the other is a bug nothing notices until an operator types the word. */
+    ASSERT_TRUE(_name_is(iotdata_node_settings_class_name(IOTDATA_NODE_SETTINGS_CLASS_DIAG), "diag"), "class name: diag");
+    ASSERT_TRUE(_name_is(iotdata_node_settings_class_name(IOTDATA_NODE_SETTINGS_CLASS_RADI), "radi"), "class name: radi");
+    ASSERT_EQ(iotdata_node_settings_class_by_name("diag", 4), (int)IOTDATA_NODE_SETTINGS_CLASS_DIAG, "and back again");
+    ASSERT_EQ(iotdata_node_settings_class_by_name("diagnostics", 11), 0, "a word that is no class resolves to nothing -- NOT to the subject of the same name");
+    ASSERT_TRUE(iotdata_node_settings_class_name(0x80) == NULL && !iotdata_node_settings_key_is_class(0x80), "the device's half is never claimed here");
+    ASSERT_TRUE(!iotdata_node_settings_key_is_class(IOTDATA_NODE_SETTINGS_TOTAL), "and TOTAL is a fact about the answer, not a class");
+    /* THE 0x40 BOUNDARY IS ASSERTED, NOT MERELY WRITTEN DOWN: 0x00..0x3F is left clear across this
+       protocol for keys that mean a NODE TLV, so a class allocated into that block would quietly
+       spend a number the space is holding for something else. A convention nothing checks is a
+       comment, and the next person to add a class will not have read it. */
+    {
+        bool in_class_block = true, low_block_clear = true;
+        for (size_t i = 0; i < sizeof(iotdata_node_settings_classes) / sizeof(iotdata_node_settings_classes[0]); i++)
+            if (iotdata_node_settings_classes[i].id < 0x40u || iotdata_node_settings_classes[i].id > 0x7Fu)
+                in_class_block = false;
+        for (uint8_t k = 0x00u; k < 0x40u; k++)
+            if (iotdata_node_settings_key_is_class(k))
+                low_block_clear = false;
+        ASSERT_TRUE(in_class_block, "every class sits in 0x40..0x7F");
+        ASSERT_TRUE(low_block_clear, "and nothing below 0x40 is a class: that block belongs to the TLV-keyed half");
+    }
+    for (uint8_t c = IOTDATA_NODE_SETTINGS_CLASS_FIRST; c <= IOTDATA_NODE_SETTINGS_CLASS_LAST; c++) {
+        size_t n = 0;
+        const iotdata_node_settings_named_t *const t = iotdata_node_settings_forms(c, &n);
+        bool round_trips = (t != NULL && n > 0u && iotdata_node_settings_class_name(c) != NULL);
+        for (size_t i = 0; round_trips && i < n; i++)
+            round_trips = (t[i].id != IOTDATA_NODE_SETTINGS_FORM_CLASS)                                      /* 0 is "the class itself", never a form */
+                          && _name_is(iotdata_node_settings_form_name(c, t[i].id), t[i].name)                /* byte to name */
+                          && iotdata_node_settings_form_by_name(c, t[i].name, strlen(t[i].name)) == t[i].id; /* and name to byte */
+        ASSERT_TRUE(round_trips, "every class is named, has at least one form, and every form round-trips");
+    }
+    /* A FORM IS SCOPED TO ITS CLASS, which is what makes a short vocabulary possible at all: `conf`
+       is the mesh's and `cats` is diag's, and neither leaks into the other's space. */
+    ASSERT_EQ(iotdata_node_settings_form_by_name(IOTDATA_NODE_SETTINGS_CLASS_DIAG, "conf", 4), 0, "a form of another class does not resolve here");
+    ASSERT_EQ(iotdata_node_settings_form_by_name(IOTDATA_NODE_SETTINGS_CLASS_MESH, "conf", 4), (int)IOTDATA_NODE_SETTINGS_FORM_MESH_CONF, "where it is this class's, it does");
+
+    /* THE PATH GRAMMAR. A path that stops short is a NARROWING and not an error -- that is what a
+       read asks with -- but a path naming something that does not exist is refused rather than
+       widened to the part that did parse, because quietly reading or writing a whole class when an
+       operator named one form of it is the worst available answer. */
+    iotdata_node_settings_path_t p;
+    ASSERT_TRUE(iotdata_node_settings_path_parse("diag", &p) && p.class_ == IOTDATA_NODE_SETTINGS_CLASS_DIAG && p.form == IOTDATA_NODE_SETTINGS_FORM_CLASS && p.row == NULL, "`diag`: the whole class");
+    ASSERT_TRUE(iotdata_node_settings_path_parse("diag/bbox", &p) && p.form == IOTDATA_NODE_SETTINGS_FORM_DIAG_BBOX && p.row == NULL, "`diag/bbox`: the whole form");
+    ASSERT_TRUE(iotdata_node_settings_path_parse("diag/bbox/max_bytes", &p) && p.row_len == 9u && strncmp(p.row, "max_bytes", 9) == 0, "`diag/bbox/max_bytes`: and the row comes back UNRESOLVED, for whoever holds the rows");
+    ASSERT_TRUE(!iotdata_node_settings_path_parse("nope/bbox", &p), "an unknown class refuses the whole path");
+    ASSERT_TRUE(!iotdata_node_settings_path_parse("diag/nope", &p), "an unknown form refuses too -- it does not fall back to the class");
+    ASSERT_TRUE(!iotdata_node_settings_path_parse("diag/bbox/", &p), "a trailing separator named a row and then did not");
+    ASSERT_TRUE(!iotdata_node_settings_path_parse(NULL, &p) && !iotdata_node_settings_path_parse("diag", NULL), "and neither pointer may be NULL");
+    char pbuf[IOTDATA_NODE_SETTINGS_PATH_MAX];
+    ASSERT_TRUE(_name_is(iotdata_node_settings_path_fmt(IOTDATA_NODE_SETTINGS_CLASS_RADI, IOTDATA_NODE_SETTINGS_FORM_RADI_LORA_E22, NULL, pbuf, sizeof(pbuf)), "radi/lora-e22"), "formatted back, the form named as the part it is");
+    ASSERT_TRUE(_name_is(iotdata_node_settings_path_fmt(IOTDATA_NODE_SETTINGS_CLASS_GATE, IOTDATA_NODE_SETTINGS_FORM_GATE_MQTT, "broker_url", pbuf, sizeof(pbuf)), "gate/mqtt/broker_url"), "and with a row on the end");
+    ASSERT_TRUE(_name_is(iotdata_node_settings_path_fmt(IOTDATA_NODE_SETTINGS_CLASS_GATE, IOTDATA_NODE_SETTINGS_FORM_CLASS, "ignored", pbuf, sizeof(pbuf)), "gate"),
+                "a form of 0 prints the class alone, so a printed path always parses back");
+    ASSERT_TRUE(_name_is(iotdata_node_settings_path_fmt(0x8Au, 0x01u, NULL, pbuf, sizeof(pbuf)), "0x8A"), "an unnamed class prints as hex rather than being guessed at");
+    ASSERT_TRUE(_name_is(iotdata_node_settings_path_fmt(IOTDATA_NODE_SETTINGS_CLASS_RADI, IOTDATA_NODE_SETTINGS_FORM_RADI_LORA_E22, NULL, pbuf, 6), "radi/"), "a short buffer clamps and still terminates");
     ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_REQUEST, IOTDATA_NODE_TLV_VERSION), IOTDATA_NODE_WIDTH_VARIABLE, "every subject key is variable width");
     ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_REQUEST, 0x90), IOTDATA_NODE_WIDTH_VARIABLE, "a proprietary subject key included");
     ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_CONTROL, 0x00), IOTDATA_NODE_WIDTH_VARIABLE, "and an application key is variable too: this library cannot know what one takes");
@@ -2134,6 +2291,7 @@ int main(void) {
     printf("\n--- Section 6: TLV typed helpers ---\n");
     test_tlv_multiple();
     test_kv_raw_round_trip();
+    test_kv_raw_nested();
     test_kv_raw_robustness();
     test_kv_raw_in_tlv();
     test_kv_string_round_trip();
