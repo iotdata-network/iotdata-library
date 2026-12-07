@@ -1027,6 +1027,14 @@ static inline uint8_t iotdata_node_config_scope_from_name(const char *const s) {
  * loss. A simulator carrying eight stations' settings against a 512-byte ceiling spent its life
  * here and said nothing. */
 #define IOTDATA_NODE_STATUS_PERSIST                   0x10 /* u8, IOTDATA_NODE_STATUS_PERSIST_*               */
+#define IOTDATA_NODE_STATUS_REFUSED                   0x1A /* u32 commands owned and DECLINED (I.26)          */
+/* 0x1A AND NOT 0x11: the CONTENT volume group below took 0x11..0x19 inside the node group's own
+   documented 0x00..0x1F range, and 0x0D/0x0E are retired rather than free. So the next number a
+   node-group key may have is this one. A key is forever -- a capture outlives the firmware that
+   wrote it -- so the arithmetic is written down here rather than re-derived by the next person.
+   SENT EVEN WHEN ZERO, unlike supply or heap: "I have refused nothing" is a real and useful
+   answer, where a zeroed battery reading is a lie. Its presence flag is for an application that
+   does not track refusals at all, not for the value being uninteresting. */
 #define IOTDATA_NODE_STATUS_PERSIST_NONE              0x00 /* no store: it retains nothing, by design         */
 #define IOTDATA_NODE_STATUS_PERSIST_OK                0x01 /* a store, and it fits, and writes are landing    */
 #define IOTDATA_NODE_STATUS_PERSIST_OVERSIZE          0x02 /* the blocks exceed the ceiling: NEVER persists   */
@@ -2328,6 +2336,11 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_status[] = { { IOTDATA_
                                                                          builder actually emitted one ("every key is a known one"), and until then no reader could
                                                                          have named it either. A key without a keydef is a key nothing can render. */
                                                                       { IOTDATA_NODE_STATUS_PERSIST, 1, "persist" },
+                                                                      /* ... and this row was written in the same commit as its key, because of the sentence above.
+                                                                         UNSIGNED, so it is not the trap the signed keys are: an i8 key whose group's decode_json
+                                                                         does not claim it reaches a reader as 215 instead of -41, and a width alone cannot say
+                                                                         which. A count has no such problem. */
+                                                                      { IOTDATA_NODE_STATUS_REFUSED, 4, "refused" },
                                                                       /* the mesh (0x40..0x7F) -- absent on a node that does not run one */
                                                                       { IOTDATA_NODE_STATUS_MESH_STATE, 1, "mesh_state" },
                                                                       { IOTDATA_NODE_STATUS_MESH_PARENT, 2, "mesh_parent" },
