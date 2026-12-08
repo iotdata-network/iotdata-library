@@ -2226,16 +2226,20 @@ static inline bool iotdata_node_settings_walk_next(iotdata_node_settings_walk_t 
  * several -- and splits across packets however suits it.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_DIAGNOSTICS_TYPE 0x00 /* u8, IOTDATA_NODE_DIAG_* -- what DATA holds        */
-#define IOTDATA_NODE_DIAGNOSTICS_DATA 0x01 /* bytes: the records (blackbox CSV lines)           */
+#define IOTDATA_NODE_DIAGNOSTICS_TYPE          0x00 /* u8, IOTDATA_NODE_DIAGNOSTICS_TYPE_* -- what DATA holds */
+#define IOTDATA_NODE_DIAGNOSTICS_DATA          0x01 /* bytes: the records (blackbox CSV lines)           */
 
-#define IOTDATA_NODE_DIAG_BLACKBOX    0x00 /* blackbox records, CSV as stored                      */
-/* ADDING A SECOND VALUE HERE? Read iotdata-testing/doc/node.md finding 36 first. The platform's
-   instrumentation macros (IOTDATA_NODE_DIAG, _DIAG_SCHEDULE, _DIAG_CONSOLE, _DIAG_SETTINGS,
-   _DIAG_TEXT, in iotdata_node_diagnostics_node.h) share this prefix as of 2026-12-03. Nothing is
-   ambiguous while this family has one member; a second one lands in the middle of them, and the
-   way out is probably to rename THIS family to IOTDATA_NODE_DIAGNOSTICS_TYPE_* -- which is the key
-   it rides with anyway. */
+/* WHAT `DATA` HOLDS. The name is the KEY's, with the member appended, so the family and the field
+   that carries it cannot drift apart -- and so that a `grep IOTDATA_NODE_DIAGNOSTICS_TYPE` returns
+   the key and every value it can take, which is the question a reader of the wire actually has.
+   WAS `IOTDATA_NODE_DIAG_BLACKBOX` until 2026-12-08 (I.16). That prefix is also the platform's five
+   INSTRUMENTATION macros -- IOTDATA_NODE_DIAG, _DIAG_SCHEDULE, _DIAG_CONSOLE, _DIAG_SETTINGS,
+   _DIAG_TEXT, in iotdata_node_diagnostics_node.h -- which are ours and function-like, where these
+   are the library's and are values. Nothing was ambiguous while this family had ONE member; the
+   cost was to a reader and to a sweep, and it was going to be paid by whoever added the second
+   value from the wire spec and found it landing in the middle of five unrelated macros. Renamed
+   BEFORE that commit rather than during it. */
+#define IOTDATA_NODE_DIAGNOSTICS_TYPE_BLACKBOX 0x00 /* blackbox records, CSV as stored          */
 
 /* -------------------------------------------------------------------------
  * CONTENT keys (0x07)
@@ -2254,7 +2258,7 @@ static inline bool iotdata_node_settings_walk_next(iotdata_node_settings_walk_t 
  * ----------------------------------------------------------------------- */
 
 /* Expected value width in bytes; 0 means variable (string or opaque bytes). */
-#define IOTDATA_NODE_WIDTH_VARIABLE   0
+#define IOTDATA_NODE_WIDTH_VARIABLE            0
 
 typedef struct {
     uint8_t key;
