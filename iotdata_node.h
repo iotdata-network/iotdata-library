@@ -784,12 +784,13 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_ENABLE   0x00 /* args: u8 0=stop 1=start, [u8 category]   */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_CLEAR    0x01 /* args: optional u32 stamp (idempotent)    */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_DUMP     0x02 /* to the node's own console                */
-/* THE CART WINDOW IS NOT THE RECORDER, and rides here because it arrived as diagnostic
-   instrumentation and nothing else claimed it. It opens and closes a node's AVAILABILITY window,
-   which is a node-level concern or a vendor one, not a recorder's. Left where it was rather than
-   moved on my own judgement; it wants either NODE, a CART subsystem of its own, or a proprietary
-   number, and that is a decision (iotdata-protocol/NOTES_ISSUES.md I.18). */
-#define IOTDATA_NODE_ACTION_DIAG_CART_ENABLE   0x03 /* args: u8 0=close 1=open the cart window  */
+/* 0x03 IS FREE. The cart window used to be here, and it was never a recorder verb: it opens and
+   closes a node's AVAILABILITY window -- the side Pi and modem a relay switches 5V to. It arrived
+   as diagnostic instrumentation, travelled with the recorder's verbs when they moved onto
+   subsystems, and the giveaway was that the gateway does not implement it at all. A verb no second
+   implementation could be expected to have is not a protocol verb (I.18/I.6, moved 2026-12-08).
+   It is now the RELAY's own application key, which is what this protocol already says an
+   application verb is: the CONTROL TLV with a key the platform never looks inside. */
 
 /* --- STORE actions (subject 0x43) ------------------------------------------------------------
  * The store's words; its REPORT is CONTENT (0x07), hence the macro prefix. A content id is 24 bits

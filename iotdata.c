@@ -919,7 +919,14 @@ iotdata_status_t iotdata_decode_wind_to_slot(iotdata_decoder_t *dec, int slot) {
     case IOTDATA_ERR_BUF_OVERFLOW: \
         return "Buffer overflow during packing"; \
     case IOTDATA_ERR_BUF_TOO_SMALL: \
-        return "Buffer too small for minimum packet";
+        /* BOTH DIRECTIONS, DELIBERATELY (I.5). One code is raised by two different shortfalls: a \
+           buffer under the minimum a packet can possibly need (the header plus a byte), and a \
+           buffer that simply ran out while this packet's content was written -- the second is the \
+           common one, and it is an OVER-a-maximum case the old wording ("too small for minimum \
+           packet") described as its opposite. The code was right and only the words misled, so this \
+           is a rewording rather than a second code: a reader of either case needs the same thing \
+           done about it, which is a bigger buffer or a smaller packet. */ \
+        return "Buffer cannot hold the packet (under the minimum, or out of room for its content)";
 #elif !defined(IOTDATA_NO_DUMP)
 #define _IOTDATA_ERR_ENCODE \
     case IOTDATA_ERR_CTX_NULL: \
