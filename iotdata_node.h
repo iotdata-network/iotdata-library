@@ -784,6 +784,7 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_ENABLE   0x00 /* args: u8 0=stop 1=start, [u8 category]   */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_CLEAR    0x01 /* args: optional u32 stamp (idempotent)    */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_DUMP     0x02 /* to the node's own console                */
+#define IOTDATA_NODE_ACTION_DIAG_INJECT        0x03 /* args: u8 byte count -- raw bytes STRAIGHT AT THE RADIO */
 /* 0x03 IS FREE. The cart window used to be here, and it was never a recorder verb: it opens and
    closes a node's AVAILABILITY window -- the side Pi and modem a relay switches 5V to. It arrived
    as diagnostic instrumentation, travelled with the recorder's verbs when they moved onto
@@ -813,6 +814,18 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_ACTION_CONTENT_MANIFEST_LIST       0x07 /* the offers, to the node's own console    */
 #define IOTDATA_NODE_ACTION_CONTENT_ADVERTISE           0x08 /* args: u24 id, u16 audience (0xFFF = all) */
 #define IOTDATA_NODE_ACTION_CONTENT_REVOKE              0x09 /* args: u24 id -- say so, then destroy it  */
+/* FORGET IS THE THIRD WAY AN OFFER GOES, and the three differ only in what they take with them:
+ *
+ *     forget   drop the description, KEEP the bytes, say nothing   -- an operator, here, now
+ *     expire   the same, on a clock                                -- §13, and the age broom
+ *     revoke   drop it, DESTROY the bytes, tell everybody          -- §3, and only for our own
+ *
+ * It exists because nothing else could do it. `revoke` destroys bytes and is the advertiser's to
+ * use; `delete` takes the bytes and leaves the row; and until this, an offer a node had been told
+ * about by somebody else could only be got rid of by WAITING -- for its expiry, the operator's
+ * broom, an eviction or a better packing. A node holding a bad or unwanted offer from a neighbour
+ * had no answer at all, which is exactly the node an operator is looking at when they want one. */
+#define IOTDATA_NODE_ACTION_CONTENT_FORGET              0x0A /* args: u24 id -- drop the offer, keep the bytes */
 
 /* --- NODE's own tables, which are NODE actions and are numbered on from ROLLBACK -------------
  * They were scoped to STATUS and numbered from 0x00, colliding with REBOOT/RESET/ROLLBACK in both
@@ -3151,7 +3164,16 @@ static inline bool iotdata_node_receive_fits(const iotdata_node_receive_t *const
 #define IOTDATA_CONTENT_MANIFEST_SIZE               22u /* the header, the six fixed fields, and a lone NUL */
 #define IOTDATA_CONTENT_TAG_MAX                     0x0Fu
 #define IOTDATA_CONTENT_ID_MAX                      0xFFFFFFu
-#define IOTDATA_CONTENT_SIZE_MAX                    0xFFFFFFu
+/* TWO MEGABYTES, AND IT IS THE CHUNK INDEX THAT SETS IT -- not the size field, which is 24 bits
+   wide and would happily carry 16MB. A CHUNKS/RANGES value addresses a chunk with a u16 (see
+   iotdata_content_chunks_next, which reads `start` as u16) and a chunk is
+   IOTDATA_CONTENT_CHUNK_BYTES, so the largest addressable object is 65536 x 32 = 0x200000 exactly.
+   DO NOT RAISE THIS BACK TO 0xFFFFFF to match the field width. Before 2026-12-10 it was 0xFFFFFF,
+   which let a manifest DECLARE an object whose upper chunks no range request could ever name: a
+   transfer of one would have stalled at 2MB for ever, with every counter reporting health. Rejecting
+   it at the manifest is the honest failure. To go above 2MB the WIRE has to change -- a wider chunk
+   index -- and this constant follows that, never leads it. */
+#define IOTDATA_CONTENT_SIZE_MAX                    0x200000u
 
 /* §4: chunks are 32 bytes system-wide and the index is u16, so 2 MiB is the ceiling an object
    actually has -- `size` is u24 and carries headroom it will never use. The wider field is kept
@@ -3309,7 +3331,24 @@ static inline bool iotdata_content_manifest_decode(const uint8_t *const val, con
             size_t n = 21u;
             while (n < vlen && val[n] != '\0')
                 n++;
-            if (n < vlen) {
+            /* AND THE CEILING ENCODE ENFORCES IS ENFORCED HERE TOO. §3 chose u24 for `size` knowing
+               it has "headroom it will never use" -- the binding ceiling is §4's index at 2 MiB,
+               while three bytes reach 16 MiB -- and encode() refuses anything above it. Decode did
+               not, so that headroom was reachable from the air: a manifest could state EIGHT TIMES
+               the protocol's own maximum and be recorded, and the node layer only ever refused a
+               size of 0.
+             *
+             * WHY THAT MATTERS MORE THAN AN ORDINARY RANGE CHECK. A manifest is the one frame whose
+               fields are acted upon with nothing to cross-check them against: a chunk is verified
+               against the manifest, and the manifest against nothing. So a wrong size here is not
+               one bad frame, it is a node sized, paced and budgeted for an object that does not
+               exist -- the amplification that makes this field worth bounding at the format edge
+               rather than in each of the three node layers that read it.
+             *
+             * SYMMETRY IS THE WHOLE ARGUMENT: a value this encoder would refuse to WRITE is not a
+               manifest, so it is not one when read either. Both ends share the constant, so a
+               future ceiling moves them together. */
+            if (n < vlen && iotdata_node_entry_get_u24(val, 4) <= (uint32_t)IOTDATA_CONTENT_SIZE_MAX) {
                 out->id = id;
                 out->generation = tag;
                 out->size = iotdata_node_entry_get_u24(val, 4);
@@ -3330,6 +3369,219 @@ static inline bool iotdata_content_manifest_decode(const uint8_t *const val, con
    chunks, which is not a legal object but is the honest answer. */
 static inline uint32_t iotdata_content_chunks_for(const uint32_t size) {
     return (size + (uint32_t)IOTDATA_CONTENT_CHUNK_BYTES - 1u) / (uint32_t)IOTDATA_CONTENT_CHUNK_BYTES;
+}
+
+/* -------------------------------------------------------------------------
+ * CONTENT RANGES and CHUNKS codecs (NOTES_CONTENT §4, §5, §10)
+ *
+ *   RANGES : header | maxframes:4 | reserved:4 | [ start:u16, count:u8 ] * N
+ *   CHUNKS : header |                            [ start:u16, count:u8, data ] * M
+ *
+ * NEITHER CARRIES A RANGE COUNT, because both are derivable and a count field could disagree with
+ * the payload (§5). In RANGES `N = (vlen - 5) / 3`, the descriptor being a fixed three bytes. In
+ * CHUNKS the runs are INTERLEAVED -- each one's data follows its own descriptor -- so the value
+ * walks itself until the length is exhausted, a single-pass parse with nothing to contradict.
+ *
+ * A RANGE AND A RUN ARE THE SAME THREE BYTES, deliberately: a request names what it wants and a
+ * response echoes what it served, so one descriptor and one accessor serve both and a responder
+ * can copy a descriptor across without reformatting it. Hence one `iotdata_content_range_t` and
+ * one IOTDATA_CONTENT_RANGE_SIZE for both sub-kinds.
+ *
+ * THE DATA OF A RUN IS ALWAYS count x 32 BYTES ON THE WIRE. §4's "the receiver clamps both from
+ * the manifest's total size; the wire has no special case for either" can be read two ways and a
+ * codec has to pick one; this was put to Matt and CONFIRMED 2026-12-10, in his words because a
+ * chunk is always a regular size and the manifest states the real one anyway, so padding the last
+ * chunk keeps it ANONYMOUSLY INTEROPERABLE and the trimming is done from the manifest.
+ *
+ * So: the final chunk of an object is short whenever the size is not a multiple of 32, and the
+ * SENDER pads it out rather than shortening the run. The supporting reasons, in order:
+ *
+ *   - the walk stays self-delimiting with no outside knowledge, so a relay can parse and forward
+ *     CHUNKS for an object whose manifest it has never seen -- which is the whole premise of a
+ *     cache that answers promiscuously (§10);
+ *   - a short tail would make TRUNCATED and FINAL indistinguishable, and the one thing a receiver
+ *     must never do is write a partially-parsed frame into a store;
+ *   - it costs at most 31 bytes ONCE PER OBJECT, against §5's frame table which already assumes a
+ *     uniform 7 x 32 = 224.
+ *
+ * So `_run_put()` zero-pads a short tail and the RECEIVER clamps its writes at the object's end,
+ * which it can do because it holds the manifest that told it the size. The padding is zeros rather
+ * than anything else so that two holders answering the same request build the same bytes.
+ * ----------------------------------------------------------------------- */
+
+#define IOTDATA_CONTENT_RANGE_SIZE     3u  /* start:u16, count:u8 -- a range AND a run descriptor */
+#define IOTDATA_CONTENT_RANGES_SIZE    5u  /* the smallest legal RANGES value: header + the maxframes byte */
+#define IOTDATA_CONTENT_CHUNKS_SIZE    4u  /* the smallest legal CHUNKS value: the header alone */
+#define IOTDATA_CONTENT_MAXFRAMES_MAX  15u /* four bits, and 0 means 1 -- see below */
+#define IOTDATA_CONTENT_RUN_CHUNKS_MAX 255u
+
+/* One contiguous run of chunks, by chunk index. Both sub-kinds use it (above). */
+typedef struct {
+    uint16_t start; /* chunk index, so byte offset start x 32 */
+    uint8_t count;  /* chunks, 1..255; 0 is a run that asks for nothing and is refused */
+} iotdata_content_range_t;
+
+/* How many ranges a RANGES value carries. THE LENGTH IS THE ONLY INPUT, as it is for an inventory
+   item -- and the remainder of an inexact division is ignored, which keeps the same weak
+   positional extensibility: a field appended after the descriptors is skipped by this reader. */
+static inline size_t iotdata_content_ranges_count(const size_t vlen) {
+    return (vlen >= (size_t)IOTDATA_CONTENT_RANGES_SIZE) ? (vlen - (size_t)IOTDATA_CONTENT_RANGES_SIZE) / (size_t)IOTDATA_CONTENT_RANGE_SIZE : 0u;
+}
+
+/* How many ranges fit in a value of `room` bytes -- what a requester asks before it starts. */
+static inline size_t iotdata_content_ranges_capacity(const size_t room) {
+    return iotdata_content_ranges_count(room);
+}
+
+/* Build a RANGES value. Returns the length written, or 0.
+ *
+ * `maxframes` is CLAMPED rather than refused, and that is a deliberate asymmetry with the tag,
+ * which is refused when it overflows its nibble (`_header_encode`). A tag too big to encode is a
+ * WRONG value and the caller has a bug; a maxframes too big to encode is a CEILING too generous to
+ * state, and the most that can be said of it -- "as many as you can" -- is exactly 15. Refusing to
+ * send a request because the requester's window happened to be roomy would be absurd. 0 is passed
+ * through as 0 and reads back as 1, so a caller that forgot the field asks conservatively (§5). */
+static inline size_t iotdata_content_ranges_encode(uint8_t *const buf, const size_t size, const uint8_t tag, const uint32_t id, const uint8_t maxframes, const iotdata_content_range_t *const r, const size_t n) {
+    if (buf == NULL || (n > 0u && r == NULL))
+        return 0;
+    const size_t need = (size_t)IOTDATA_CONTENT_RANGES_SIZE + n * (size_t)IOTDATA_CONTENT_RANGE_SIZE;
+    if (need > size)
+        return 0;
+    for (size_t i = 0; i < n; i++) /* A RUN OF NOTHING IS NOT A REQUEST, and one bad descriptor
+                                      refuses the whole value rather than being dropped from it:
+                                      the requester would otherwise wait for chunks it never asked
+                                      for. Checked BEFORE anything is written. */
+        if (r[i].count == 0u)
+            return 0;
+    if (iotdata_content_header_encode(buf, size, (uint8_t)IOTDATA_CONTENT_RANGES, tag, id) == 0)
+        return 0;
+    buf[4] = (uint8_t)(((maxframes > (uint8_t)IOTDATA_CONTENT_MAXFRAMES_MAX) ? (uint8_t)IOTDATA_CONTENT_MAXFRAMES_MAX : maxframes) << 4);
+    /* The low nibble is reserved and written ZERO. That is hygiene and not a guarantee: a reader
+       owes the spare bits nothing and `_maxframes()` below does not look at them. */
+    for (size_t i = 0; i < n; i++) {
+        const size_t at = (size_t)IOTDATA_CONTENT_RANGES_SIZE + i * (size_t)IOTDATA_CONTENT_RANGE_SIZE;
+        iotdata_node_entry_put_u16(buf, at, r[i].start);
+        iotdata_node_entry_put_u8(buf, at + 2, r[i].count);
+    }
+    return need;
+}
+
+/* The response ceiling this request states, RESOLVED: 0 means 1, 1-15 mean themselves (§5). The
+   resolution lives here so that no responder re-implements it -- and a test that wants the raw
+   nibble can read val[4] >> 4, which is the only place the distinction is visible. A value too
+   short to carry the byte reads as 1, which is the same conservative answer. */
+static inline uint8_t iotdata_content_ranges_maxframes(const uint8_t *const val, const size_t vlen) {
+    if (val == NULL || vlen < (size_t)IOTDATA_CONTENT_RANGES_SIZE)
+        return 1u;
+    const uint8_t n = (uint8_t)(val[4] >> 4);
+    return (n == 0u) ? 1u : n;
+}
+
+/* Range `index` of a RANGES value. */
+static inline bool iotdata_content_ranges_get(const uint8_t *const val, const size_t vlen, const size_t index, iotdata_content_range_t *const out) {
+    const size_t at = (size_t)IOTDATA_CONTENT_RANGES_SIZE + index * (size_t)IOTDATA_CONTENT_RANGE_SIZE;
+    if (val && out && at + (size_t)IOTDATA_CONTENT_RANGE_SIZE <= vlen) {
+        out->start = iotdata_node_entry_get_u16(val, at);
+        out->count = val[at + 2];
+        return out->count != 0u; /* and a zero-count descriptor is refused on the way IN as well */
+    }
+    return false;
+}
+
+/* ---- CHUNKS, which is BUILT A RUN AT A TIME because that is how a responder reads a store ---- */
+
+/* Start a CHUNKS value: the header, and nothing else. Returns 4, or 0. */
+static inline size_t iotdata_content_chunks_begin(uint8_t *const buf, const size_t size, const uint8_t tag, const uint32_t id) {
+    return iotdata_content_header_encode(buf, size, (uint8_t)IOTDATA_CONTENT_CHUNKS, tag, id);
+}
+
+/* How many chunks fit in a NEW run occupying `room` bytes -- what a responder asks before it reads
+   anything out of its store, since the answer bounds the read. The descriptor is charged for,
+   which is why this is not simply room / 32: a run of nothing is not a run (§5's frame table --
+   one run of 7 is 238 of 240, two runs of 6 is 202, and an eighth chunk is unreachable either
+   way). Capped at 255 because `count` is a u8. */
+static inline uint8_t iotdata_content_chunks_capacity(const size_t room) {
+    if (room <= (size_t)IOTDATA_CONTENT_RANGE_SIZE)
+        return 0u;
+    const size_t n = (room - (size_t)IOTDATA_CONTENT_RANGE_SIZE) / (size_t)IOTDATA_CONTENT_CHUNK_BYTES;
+    return (n > (size_t)IOTDATA_CONTENT_RUN_CHUNKS_MAX) ? (uint8_t)IOTDATA_CONTENT_RUN_CHUNKS_MAX : (uint8_t)n;
+}
+
+/* Append one run at `at`, the running length of the value so far. Returns the bytes written -- so
+   a builder does `at += _run_put(...)` and a 0 means the run did not fit and NOTHING was written.
+ *
+ * `dlen` MAY BE SHORT OF count x 32, and only for the run that contains the object's final chunk:
+ * the remainder is zero-padded here (see the note at the top of this section). It may not EXCEED
+ * it, which would be a caller that miscounted. */
+static inline size_t iotdata_content_chunks_run_put(uint8_t *const buf, const size_t size, const size_t at, const uint16_t start, const uint8_t count, const void *const data, const size_t dlen) {
+    if (buf == NULL || data == NULL || count == 0u)
+        return 0;
+    const size_t span = (size_t)count * (size_t)IOTDATA_CONTENT_CHUNK_BYTES;
+    const size_t need = (size_t)IOTDATA_CONTENT_RANGE_SIZE + span;
+    if (dlen > span || at < (size_t)IOTDATA_CONTENT_CHUNKS_SIZE || at + need > size)
+        return 0;
+    iotdata_node_entry_put_u16(buf, at, start);
+    iotdata_node_entry_put_u8(buf, at + 2, count);
+    memcpy(&buf[at + (size_t)IOTDATA_CONTENT_RANGE_SIZE], data, dlen);
+    if (dlen < span)
+        memset(&buf[at + (size_t)IOTDATA_CONTENT_RANGE_SIZE + dlen], 0, span - dlen);
+    return need;
+}
+
+/* Walk a CHUNKS value. `*cursor` is the caller's and starts at 0, which cannot collide with a real
+   run offset because the header occupies the first four bytes -- the same trick the inventory walk
+   makes. `*data` POINTS INTO `val`, uncopied, and is count x 32 bytes long.
+ *
+ * Returns false when the value is exhausted AND when a run does not fit, which are deliberately
+ * indistinguishable here: a reader that needs to tell them apart calls `_valid()` FIRST and then
+ * walks a value it already knows is whole. That ordering is the point -- it is what stops a
+ * truncated frame being written into a store one good run at a time. */
+static inline bool iotdata_content_chunks_next(const uint8_t *const val, const size_t vlen, size_t *const cursor, uint16_t *const start, uint8_t *const count, const uint8_t **const data) {
+    if (val == NULL || cursor == NULL)
+        return false;
+    const size_t at = (*cursor == 0u) ? (size_t)IOTDATA_CONTENT_CHUNKS_SIZE : *cursor;
+    if (at + (size_t)IOTDATA_CONTENT_RANGE_SIZE > vlen)
+        return false;
+    const uint8_t n = val[at + 2];
+    const size_t span = (size_t)n * (size_t)IOTDATA_CONTENT_CHUNK_BYTES;
+    if (n == 0u || at + (size_t)IOTDATA_CONTENT_RANGE_SIZE + span > vlen)
+        return false;
+    if (start)
+        *start = iotdata_node_entry_get_u16(val, at);
+    if (count)
+        *count = n;
+    if (data)
+        *data = &val[at + (size_t)IOTDATA_CONTENT_RANGE_SIZE];
+    *cursor = at + (size_t)IOTDATA_CONTENT_RANGE_SIZE + span;
+    return true;
+}
+
+/* Does this CHUNKS value end exactly on a run boundary? A receiver asks BEFORE it writes a byte
+   (see above). A value of just the header is VALID and carries nothing -- that is a responder
+   saying it served none of what was asked, which §5 explicitly allows it to do. */
+static inline bool iotdata_content_chunks_valid(const uint8_t *const val, const size_t vlen) {
+    if (val == NULL || vlen < (size_t)IOTDATA_CONTENT_CHUNKS_SIZE)
+        return false;
+    size_t cursor = 0u, last = (size_t)IOTDATA_CONTENT_CHUNKS_SIZE;
+    while (iotdata_content_chunks_next(val, vlen, &cursor, NULL, NULL, NULL))
+        last = cursor;
+    return last == vlen;
+}
+
+/* How many runs, and how many chunks in total, a CHUNKS value carries -- by walking, because there
+   is no other way to know. Either out may be NULL. Walks even an invalid value, reporting what it
+   could read, so a caller that wants the distinction asks `_valid()`. */
+static inline void iotdata_content_chunks_tally(const uint8_t *const val, const size_t vlen, size_t *const runs, size_t *const chunks) {
+    size_t cursor = 0u, r = 0u, c = 0u;
+    uint8_t n = 0;
+    while (iotdata_content_chunks_next(val, vlen, &cursor, NULL, &n, NULL)) {
+        r++;
+        c += n;
+    }
+    if (runs)
+        *runs = r;
+    if (chunks)
+        *chunks = c;
 }
 
 /* -------------------------------------------------------------------------

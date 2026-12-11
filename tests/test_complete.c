@@ -1601,6 +1601,194 @@ static void test_node_content_manifest(void) {
     PASS();
 }
 
+/* RANGES and CHUNKS (NOTES_CONTENT §4, §5): the two sub-kinds that actually move bytes, and the
+   first thing the transfer step needs. What is worth pinning on the wire is the ARITHMETIC, since
+   neither carries a range count and both derive it -- so a reader and a writer that disagree about
+   the descriptor width or the run span disagree silently, with no field to catch them at it. */
+static void test_node_content_ranges(void) {
+    TEST("Node CONTENT RANGES, derived count");
+
+    uint8_t buf[240];
+    const iotdata_content_range_t want[] = { { .start = 0u, .count = 4u }, { .start = 96u, .count = 255u }, { .start = 0xFFFFu, .count = 1u } };
+    const size_t n = iotdata_content_ranges_encode(buf, sizeof(buf), 3u, 0x001003u, 5u, want, 3u);
+    ASSERT_EQ_U(n, IOTDATA_CONTENT_RANGES_SIZE + 3u * IOTDATA_CONTENT_RANGE_SIZE, "five bytes plus three per range");
+    ASSERT_EQ_U(n, 14u, "fourteen, stated as a number so the widths cannot drift unnoticed");
+
+    uint8_t kind = 0xFF, tag = 0xFF;
+    uint32_t id = 0;
+    ASSERT_TRUE(iotdata_content_header_decode(buf, n, &kind, &tag, &id), "the shared header parses");
+    ASSERT_EQ_U(kind, IOTDATA_CONTENT_RANGES, "sub-kind 0x1");
+    ASSERT_EQ_U(tag, 3u, "and the tag here is the REQUESTER'S ATTEMPT, not a generation");
+    ASSERT_EQ_U(id, 0x001003u, "for this content-id");
+
+    ASSERT_EQ_U(iotdata_content_ranges_count(n), 3u, "three ranges, derived from the length alone");
+    iotdata_content_range_t got;
+    ASSERT_TRUE(iotdata_content_ranges_get(buf, n, 0, &got) && got.start == 0u && got.count == 4u, "range 0: the first four chunks");
+    /* A u8 count is the whole point of the three-byte descriptor (§5): one of them asks for a
+       255-chunk run, which `start` could never have been narrowed to allow. */
+    ASSERT_TRUE(iotdata_content_ranges_get(buf, n, 1, &got) && got.start == 96u && got.count == 255u, "range 1: a 255-chunk run in three bytes");
+    ASSERT_TRUE(iotdata_content_ranges_get(buf, n, 2, &got) && got.start == 0xFFFFu, "range 2: and the last addressable chunk, so u16 start survives the trip");
+    ASSERT_TRUE(!iotdata_content_ranges_get(buf, n, 3, &got), "and there is no fourth");
+
+    /* MAXFRAMES: 0 means 1, so a zeroed or forgotten field is conservative rather than bursty. */
+    ASSERT_EQ_U(iotdata_content_ranges_maxframes(buf, n), 5u, "the ceiling this request stated");
+    ASSERT_EQ_U(buf[4] & 0x0Fu, 0u, "and the reserved low nibble went out zero -- hygiene, not a guarantee");
+    const size_t z = iotdata_content_ranges_encode(buf, sizeof(buf), 0u, 0x001003u, 0u, want, 1u);
+    ASSERT_EQ_U(iotdata_content_ranges_maxframes(buf, z), 1u, "a FORGOTTEN maxframes reads as one frame, not as none and not as sixteen");
+    ASSERT_EQ_U(iotdata_content_ranges_maxframes(NULL, 0u), 1u, "and so does asking about nothing at all");
+    /* CLAMPED, not refused: a ceiling too generous to state is still a ceiling, and the most that
+       can be said is "as many as you can". Contrast the tag, which is refused -- see below. */
+    const size_t c = iotdata_content_ranges_encode(buf, sizeof(buf), 0u, 0x001003u, 200u, want, 1u);
+    ASSERT_TRUE(c != 0u, "a roomy window does not refuse to ask");
+    ASSERT_EQ_U(iotdata_content_ranges_maxframes(buf, c), IOTDATA_CONTENT_MAXFRAMES_MAX, "it saturates at fifteen");
+
+    /* A REQUEST FOR NOTHING IS NOT A REQUEST, and one bad descriptor refuses the whole value
+       rather than being quietly dropped from it: the requester would otherwise sit waiting for
+       chunks it never actually asked for. */
+    const iotdata_content_range_t empty[] = { { .start = 0u, .count = 4u }, { .start = 8u, .count = 0u } };
+    ASSERT_EQ_U(iotdata_content_ranges_encode(buf, sizeof(buf), 0u, 0x001003u, 1u, empty, 2u), 0u, "a zero-count range refuses the whole value");
+    ASSERT_EQ_U(iotdata_content_ranges_encode(buf, IOTDATA_CONTENT_RANGES_SIZE + 2u, 0u, 0x001003u, 1u, want, 1u), 0u, "and a value one byte short of a descriptor refuses, not clips");
+    ASSERT_EQ_U(iotdata_content_ranges_encode(buf, sizeof(buf), 16u, 0x001003u, 1u, want, 1u), 0u, "a tag past its nibble IS refused: a wrong value, not a saturated one");
+
+    /* ASKING FOR NOTHING AT ALL still encodes, and is the smallest legal value: five bytes. That
+       is what a requester sends when it has a window open and no holes left to fill. */
+    ASSERT_EQ_U(iotdata_content_ranges_encode(buf, sizeof(buf), 1u, 0x001003u, 1u, NULL, 0u), IOTDATA_CONTENT_RANGES_SIZE, "no ranges is five bytes");
+    ASSERT_EQ_U(iotdata_content_ranges_count(IOTDATA_CONTENT_RANGES_SIZE), 0u, "and reads back as no ranges");
+
+    /* §5's table: a RANGES frame with four ranges is 17 bytes of overhead and no data. */
+    ASSERT_EQ_U(IOTDATA_CONTENT_RANGES_SIZE + 4u * IOTDATA_CONTENT_RANGE_SIZE, 17u, "four ranges is seventeen bytes, as the airtime table says");
+
+    PASS();
+}
+
+static void test_node_content_chunks(void) {
+    TEST("Node CONTENT CHUNKS, self-delimiting runs");
+
+    uint8_t buf[240], data[256];
+    for (size_t i = 0; i < sizeof(data); i++)
+        data[i] = (uint8_t)(i & 0xFFu);
+
+    /* §4's frame budget, which is the arithmetic the whole transfer is paced by. 233 bytes of TLV
+       value: the header takes 4 and a descriptor 3, so SEVEN chunks fit and an eighth would need
+       256 more bytes rather than 2. */
+    ASSERT_EQ_U(iotdata_content_chunks_capacity(233u - IOTDATA_CONTENT_CHUNKS_SIZE), 7u, "seven chunks in one run, on a 240-byte frame");
+    ASSERT_EQ_U(iotdata_content_chunks_capacity(IOTDATA_CONTENT_RANGE_SIZE), 0u, "a descriptor with no room for a chunk is no run at all");
+    ASSERT_EQ_U(iotdata_content_chunks_capacity(IOTDATA_CONTENT_RANGE_SIZE + IOTDATA_CONTENT_CHUNK_BYTES - 1u), 0u, "nor is a run with a PARTIAL chunk after it");
+    ASSERT_EQ_U(iotdata_content_chunks_capacity(0u), 0u, "and no room is no chunks");
+
+    size_t at = iotdata_content_chunks_begin(buf, sizeof(buf), 3u, 0x001003u);
+    ASSERT_EQ_U(at, IOTDATA_CONTENT_CHUNKS_SIZE, "a CHUNKS value opens with the header and nothing else");
+    uint8_t kind = 0xFF, tag = 0xFF;
+    uint32_t id = 0;
+    ASSERT_TRUE(iotdata_content_header_decode(buf, at, &kind, &tag, &id) && kind == IOTDATA_CONTENT_CHUNKS, "sub-kind 0x2");
+    ASSERT_EQ_U(tag, 3u, "and the tag is the REQUEST'S tag, echoed back -- which is how a requester tells a fresh answer from a replay");
+
+    /* TWO RUNS, because that is the case the arithmetic can get wrong: the second descriptor has
+       to be found by walking the first run's data, there being no count field to jump by. */
+    const size_t r0 = iotdata_content_chunks_run_put(buf, sizeof(buf), at, 0u, 3u, data, 3u * 32u);
+    ASSERT_EQ_U(r0, IOTDATA_CONTENT_RANGE_SIZE + 3u * 32u, "a three-chunk run is its descriptor plus 96 bytes");
+    at += r0;
+    const size_t r1 = iotdata_content_chunks_run_put(buf, sizeof(buf), at, 400u, 2u, &data[128], 2u * 32u);
+    ASSERT_EQ_U(r1, IOTDATA_CONTENT_RANGE_SIZE + 2u * 32u, "and a two-chunk run its own");
+    at += r1;
+    ASSERT_EQ_U(at, 4u + 3u + 96u + 3u + 64u, "170 bytes of value");
+
+    ASSERT_TRUE(iotdata_content_chunks_valid(buf, at), "the value ends exactly on a run boundary");
+    size_t runs = 0, chunks = 0;
+    iotdata_content_chunks_tally(buf, at, &runs, &chunks);
+    ASSERT_EQ_U(runs, 2u, "two runs, derived by walking");
+    ASSERT_EQ_U(chunks, 5u, "five chunks between them");
+
+    size_t cursor = 0;
+    uint16_t start = 0xFFFFu;
+    uint8_t count = 0;
+    const uint8_t *got = NULL;
+    ASSERT_TRUE(iotdata_content_chunks_next(buf, at, &cursor, &start, &count, &got), "run 0 walks out");
+    ASSERT_TRUE(start == 0u && count == 3u, "at chunk 0, three of them");
+    ASSERT_TRUE(got != NULL && memcmp(got, data, 96u) == 0, "with its 96 bytes intact");
+    ASSERT_TRUE(got == &buf[IOTDATA_CONTENT_CHUNKS_SIZE + IOTDATA_CONTENT_RANGE_SIZE], "handed out IN PLACE, uncopied, as a manifest's name is");
+    ASSERT_TRUE(iotdata_content_chunks_next(buf, at, &cursor, &start, &count, &got), "run 1 walks out after it");
+    ASSERT_TRUE(start == 400u && count == 2u, "at chunk 400 -- NON-CONTIGUOUS, which costs nothing since each run goes to its own offset");
+    ASSERT_TRUE(got != NULL && memcmp(got, &data[128], 64u) == 0, "with its own bytes");
+    ASSERT_TRUE(!iotdata_content_chunks_next(buf, at, &cursor, &start, &count, &got), "and the walk ends when the length is exhausted");
+
+    /* A SHORT FINAL CHUNK IS PADDED BY THE SENDER, which is what keeps the walk self-delimiting
+       for a reader who has never seen the object's manifest -- the premise of a cache that answers
+       promiscuously. The RECEIVER clamps from the size it was told. */
+    at = iotdata_content_chunks_begin(buf, sizeof(buf), 1u, 0x001003u);
+    const size_t tail = iotdata_content_chunks_run_put(buf, sizeof(buf), at, 10u, 2u, data, 32u + 4u);
+    ASSERT_EQ_U(tail, IOTDATA_CONTENT_RANGE_SIZE + 64u, "36 bytes of object still occupy a 64-byte run");
+    at += tail;
+    ASSERT_TRUE(iotdata_content_chunks_valid(buf, at), "so the value is still exactly a whole number of runs");
+    cursor = 0;
+    ASSERT_TRUE(iotdata_content_chunks_next(buf, at, &cursor, &start, &count, &got) && count == 2u, "and the run still says two chunks");
+    ASSERT_TRUE(memcmp(got, data, 36u) == 0, "the real bytes are there");
+    bool padded = true;
+    for (size_t i = 36u; i < 64u; i++)
+        if (got[i] != 0u)
+            padded = false;
+    ASSERT_TRUE(padded, "and the remainder is ZEROS, so two holders answering the same request build the same bytes");
+    ASSERT_EQ_U(iotdata_content_chunks_run_put(buf, sizeof(buf), at, 10u, 1u, data, 33u), 0u, "while data LONGER than the run it claims is a caller that miscounted, and refuses");
+
+    /* TRUNCATION IS CAUGHT BEFORE A BYTE IS WRITTEN, which is the whole reason _valid() exists
+       separately from the walk: a receiver that only walked would write a broken frame into its
+       store one good run at a time. */
+    ASSERT_TRUE(!iotdata_content_chunks_valid(buf, at - 1u), "a value one byte short of its run is NOT valid");
+    ASSERT_TRUE(!iotdata_content_chunks_valid(buf, IOTDATA_CONTENT_CHUNKS_SIZE + 2u), "nor is one that stops inside a descriptor");
+    ASSERT_TRUE(iotdata_content_chunks_valid(buf, IOTDATA_CONTENT_CHUNKS_SIZE), "but a header with NO runs is valid: a responder served none of what was asked, which it may");
+    ASSERT_TRUE(!iotdata_content_chunks_valid(buf, IOTDATA_CONTENT_CHUNKS_SIZE - 1u), "and something too short to be a header is not");
+
+    /* AND THE WALK'S OWN GUARDS, ASSERTED DIRECTLY RATHER THAN THROUGH _valid(). Both of these
+       were caught by _valid() only incidentally -- its `last == vlen` check happens to fail for
+       the same inputs, so removing either guard left _valid() still right and the mutation
+       unnoticed (friction P.21). It matters because `_next()` is what hands a caller a POINTER and
+       a LENGTH to copy from, and nothing obliges that caller to have called _valid() first: this
+       bound check is the memory safety, not a tidiness check. Hand-built bytes, which pins the
+       layout independently of the encoder above. */
+    uint8_t raw[16] = { 0 };
+    ASSERT_EQ_U(iotdata_content_chunks_begin(raw, sizeof(raw), 0u, 0x001003u), IOTDATA_CONTENT_CHUNKS_SIZE, "a header in a hand-built value");
+    raw[4] = 0u; /* start = 0 */
+    raw[5] = 0u;
+    raw[6] = 9u; /* count = 9 chunks = 288 bytes of data, in a 16-byte value */
+    cursor = 0;
+    got = NULL;
+    ASSERT_TRUE(!iotdata_content_chunks_next(raw, sizeof(raw), &cursor, &start, &count, &got), "a run claiming more data than the value holds is REFUSED by the walk itself");
+    ASSERT_TRUE(got == NULL, "and no pointer past the end is handed out");
+    ASSERT_TRUE(!iotdata_content_chunks_valid(raw, sizeof(raw)), "so the value is not valid either");
+    raw[6] = 1u; /* 3 + 32 > 16 still, so one chunk does not fit this value either */
+    cursor = 0;
+    ASSERT_TRUE(!iotdata_content_chunks_next(raw, sizeof(raw), &cursor, &start, &count, &got), "one chunk too many is refused on the same ground");
+
+    uint8_t zero[8] = { 0 };
+    cursor = 0;
+    ASSERT_TRUE(!iotdata_content_chunks_next(zero, sizeof(zero), &cursor, &start, &count, &got), "a ZERO-count run is refused by the walk: a run of no chunks is not a run");
+    ASSERT_TRUE(!iotdata_content_chunks_valid(zero, sizeof(zero)), "so a value carrying one is not valid");
+
+    /* §5's frame table, ALL THREE ROWS, in the one place a drift in any of these constants would
+       show up. `frame` is the 5 bytes of frame header and presence plus the 2-byte TLV header that
+       every row carries on top of its value -- which is what makes a 231-byte value a 238-byte
+       frame. Asserting the rows is how the 202 in the second one was found to be a 209 totalled
+       without that 7 (fixed in NOTES_CONTENT 2026-12-10). */
+    const size_t frame = 5u + 2u;
+    ASSERT_EQ_U(IOTDATA_CONTENT_CHUNKS_SIZE + IOTDATA_CONTENT_RANGE_SIZE + 7u * 32u + frame, 238u, "one run of seven chunks is 238 of 240: a full data frame, 2 spare");
+    ASSERT_EQ_U(IOTDATA_CONTENT_CHUNKS_SIZE + 2u * IOTDATA_CONTENT_RANGE_SIZE + 6u * 32u + frame, 209u, "two runs carry a whole chunk LESS -- a standing incentive to ask contiguously");
+    ASSERT_EQ_U(IOTDATA_CONTENT_RANGES_SIZE + 4u * IOTDATA_CONTENT_RANGE_SIZE + frame, 24u, "and a four-range request is 24 bytes: asking is nearly free, which is what paces the transfer");
+
+    /* THE FIRST RUNG'S OBJECT, pinned here because the whole first transfer test depends on it
+       being one frame: 128 bytes is four chunks, four chunks is 135 bytes of value, and that fits
+       a 240-byte frame with room to spare -- so one RANGES asks for all of it and one CHUNKS
+       answers, with no assembly, no holes and no ordering question anywhere. */
+    ASSERT_EQ_U(iotdata_content_chunks_for(128u), 4u, "128 bytes is four chunks");
+    at = iotdata_content_chunks_begin(buf, sizeof(buf), 1u, 0x001003u);
+    at += iotdata_content_chunks_run_put(buf, sizeof(buf), at, 0u, 4u, data, 128u);
+    ASSERT_EQ_U(at, 135u, "and the whole object is 135 bytes of CHUNKS value, in ONE run");
+    ASSERT_TRUE(iotdata_content_chunks_valid(buf, at), "whole");
+    iotdata_content_chunks_tally(buf, at, &runs, &chunks);
+    ASSERT_TRUE(runs == 1u && chunks == 4u, "one run, four chunks, one frame");
+
+    PASS();
+}
+
 /* The INVENTORY sub-kind (NOTES_CONTENT §15): what a node HAS, as CONTENT's own answer rather than
    a per-object row inside STATUS. The two things worth pinning on the wire are that the HEADER
    carries the question -- tag = scope, id = selection -- and that the entry is a fixed thirteen
@@ -2304,6 +2492,8 @@ int main(void) {
     test_node_receive_tlv();
     test_node_content_manifest();
     test_node_content_manifest_refusals();
+    test_node_content_ranges();
+    test_node_content_chunks();
     test_node_content_inventory();
     test_node_content_inventory_manifests();
     test_node_content_inventory_selection();
