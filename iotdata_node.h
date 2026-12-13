@@ -826,6 +826,22 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * broom, an eviction or a better packing. A node holding a bad or unwanted offer from a neighbour
  * had no answer at all, which is exactly the node an operator is looking at when they want one. */
 #define IOTDATA_NODE_ACTION_CONTENT_FORGET              0x0A /* args: u24 id -- drop the offer, keep the bytes */
+/* FETCH IS THE ONLY WAY TO START A TRANSFER ON A NODE THAT SLEEPS, which is why it is a wire verb
+ * and the console is not enough (2026-12-12). A relay can be told at its console because its
+ * console is polled every pass of its main loop; a SENSOR's is polled only at boot and inside a
+ * receive window, and reaching it externally RESETS the node -- which discards the very offer the
+ * fetch would name, since a heard manifest lives in RAM. So "fetch this, now" is a question only
+ * the air can ask a duty-cycled node, and the whole point of the opportunistic-transfer work is
+ * two sensors being told at DIFFERENT MOMENTS.
+ *
+ * IT NAMES AN OFFER AND NOT A SIZE. A transfer verifies what arrives against the manifest it was
+ * promised, which is the whole of what an offer is for -- so a node with no manifest for this id
+ * refuses rather than inventing a size to ask for.
+ *
+ * ADVERTISED EVERYWHERE AND REFUSED WHERE IT CANNOT BE DONE, following OTA_APPLY exactly: a node
+ * with no requester claims the action and answers with a reason. A verb that went UNKNOWN on some
+ * nodes and worked on others would make the CONTROL inventory a thing a manager could not trust. */
+#define IOTDATA_NODE_ACTION_CONTENT_FETCH               0x0B /* args: u24 id -- start fetching an offer we have heard */
 
 /* --- NODE's own tables, which are NODE actions and are numbered on from ROLLBACK -------------
  * They were scoped to STATUS and numbered from 0x00, colliding with REBOOT/RESET/ROLLBACK in both
