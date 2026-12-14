@@ -785,8 +785,11 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_CLEAR    0x01 /* args: optional u32 stamp (idempotent)    */
 #define IOTDATA_NODE_ACTION_DIAG_BBOX_DUMP     0x02 /* to the node's own console                */
 #define IOTDATA_NODE_ACTION_DIAG_INJECT        0x03 /* args: u8 byte count -- raw bytes STRAIGHT AT THE RADIO */
-/* 0x03 IS FREE. The cart window used to be here, and it was never a recorder verb: it opens and
-   closes a node's AVAILABILITY window -- the side Pi and modem a relay switches 5V to. It arrived
+/* 0x03 NOW HOLDS INJECT (above); THE NEXT FREE RECORDER CODE IS 0x04. This note used to read
+   "0x03 is free" and was left standing when INJECT took the slot -- a wire-visible header claiming
+   a live code was unused, which is how two verbs end up sharing a number. Corrected 2026-12-13.
+   The history is kept because the REASON is still the rule. The cart window used to be here, and
+   it was never a recorder verb: it opens and closes a node's AVAILABILITY window -- the side Pi and modem a relay switches 5V to. It arrived
    as diagnostic instrumentation, travelled with the recorder's verbs when they moved onto
    subsystems, and the giveaway was that the gateway does not implement it at all. A verb no second
    implementation could be expected to have is not a protocol verb (I.18/I.6, moved 2026-12-08).
