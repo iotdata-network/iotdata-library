@@ -968,6 +968,84 @@ static bool _name_is(const char *const got, const char *const want) {
     return got != NULL && want != NULL && strcmp(got, want) == 0;
 }
 
+/* =========================================================================
+ * The TLV block leads the payload (2026-12-16)
+ * ========================================================================= */
+
+/* READ A FRAME THE WAY AN INTERMEDIARY HAS TO: no variant map, no field widths, no library. That is
+   the whole claim of the layout change and the only test that can make it -- every other test in
+   this suite reaches the TLVs through a decoder that was built knowing the sender's variant, which
+   is exactly the reader the change is NOT for. A relay carrying a sleepy sensor's telemetry has the
+   sensor's bytes and nothing else, and it needs the RECEIVE advert riding on them to know when that
+   sensor can be answered. */
+static void test_tlv_leads_the_payload(void) {
+    TEST("A reader with NO variant map finds the TLVs: they lead the payload");
+    begin(0, 5, 42);
+    /* fields spread over all three presence bytes, so the extension chain is really walked and not
+       merely present: battery is slot 0, depth is slot 11, flags is slot 15. */
+    ASSERT_OK(iotdata_encode_battery(&enc, 90, false), "battery (pres0)");
+    ASSERT_OK(iotdata_encode_depth(&enc, 300), "depth (pres1)");
+    ASSERT_OK(iotdata_encode_flags(&enc, 0x01), "flags (pres2)");
+    const uint8_t payload[] = { 0xDE, 0xAD, 0xBE, 0xEF };
+    ASSERT_OK(iotdata_encode_tlv(&enc, 0x09, payload, sizeof(payload)), "a TLV among them");
+    finish();
+
+    /* the header is a fixed 32 bits, so the presence chain starts at byte 4 and says its own length */
+    const size_t pres_at = IOTDATA_HEADER_BITS / 8;
+    size_t npres = 1;
+    while (npres < IOTDATA_PRES_MAXIMUM && (pkt[pres_at + npres - 1] & IOTDATA_PRES_EXT))
+        npres++;
+    ASSERT_EQ_U(npres, 3u, "three presence bytes, so the chain is the thing being walked");
+    ASSERT_TRUE((pkt[pres_at] & IOTDATA_PRES_TLV) != 0u, "and pres0 says a TLV is aboard");
+
+    /* THE FIRST TLV HEADER IS THE FIRST TWO BYTES AFTER THE CHAIN. It is byte-aligned because the
+       presence bytes are, and it is 16 bits: [fmt:1][type:6][more:1][length:8]. */
+    const uint8_t *const t = pkt + pres_at + npres;
+    ASSERT_EQ_U((unsigned)(t[0] >> 7), (unsigned)IOTDATA_TLV_FMT_RAW, "format");
+    ASSERT_EQ_U((unsigned)((t[0] >> 1) & 0x3Fu), 0x09u, "type, read without asking anybody");
+    ASSERT_EQ_U((unsigned)(t[0] & 1u), 0u, "and it is the only one, so MORE is clear");
+    ASSERT_EQ_U((unsigned)t[1], sizeof(payload), "length");
+    ASSERT_EQ(memcmp(t + 2, payload, sizeof(payload)), 0, "and the bytes themselves");
+
+    /* and the library still reads the whole frame, fields included -- the point is that the TLVs
+       came FIRST, not that anything else was given up to put them there. */
+    decode_pkt();
+    ASSERT_EQ_U(dec.tlv_count, 1u, "one TLV through the real decoder too");
+    ASSERT_EQ_U(dec.tlv[0].type, 0x09u, "same type");
+    ASSERT_TRUE(IOTDATA_FIELD_PRESENT(dec.fields, IOTDATA_FIELD_BATTERY), "battery still present");
+    ASSERT_TRUE(IOTDATA_FIELD_PRESENT(dec.fields, IOTDATA_FIELD_DEPTH), "depth still present");
+    ASSERT_TRUE(IOTDATA_FIELD_PRESENT(dec.fields, IOTDATA_FIELD_FLAGS), "flags still present");
+    PASS();
+}
+
+/* A TLV BLOCK THAT IS NOT A WHOLE NUMBER OF BYTES, which only FMT_STRING's six-bit packing makes,
+   and which nothing else in this suite produces WITH FIELDS BEHIND IT. It matters because the fields
+   then start on a bit boundary -- and in IOTDATA_OPERATE_ORDERED the encoder has to shift fields
+   already written by that same odd number of bits to open the gap. Without this the bit path of
+   bits_move() is code that has never run. */
+static void test_tlv_string_leaves_the_fields_unaligned(void) {
+    TEST("An odd-sized TLV block still leaves the fields readable behind it");
+    begin(0, 6, 43);
+    ASSERT_OK(iotdata_encode_battery(&enc, 77, true), "battery");
+    ASSERT_OK(iotdata_encode_depth(&enc, 900), "depth");
+    ASSERT_OK(iotdata_encode_tlv_string(&enc, 0x0A, "abc"), "a 3-char string TLV: 18 bits of value");
+    finish();
+
+    decode_pkt();
+    ASSERT_EQ_U(dec.tlv_count, 1u, "the TLV survived");
+    ASSERT_EQ_U(dec.tlv[0].type, 0x0Au, "its type");
+    ASSERT_EQ(strcmp(dec.tlv[0].str, "abc"), 0, "and its text");
+    uint8_t pct = 0;
+    bool charging = false;
+    ASSERT_OK(iotdata_decode_battery(&dec, &pct, &charging), "battery reads back from behind it");
+    ASSERT_EQ_U(pct, 77u, "percent");
+    ASSERT_TRUE(charging, "charging");
+    uint16_t depth = 0;
+    ASSERT_OK(iotdata_decode_depth(&dec, &depth), "and depth after that");
+    ASSERT_EQ_U(depth, 900u, "depth");
+    PASS();
+}
+
 static void test_node_definitions(void) {
     TEST("Node system TLV definitions");
 
@@ -2483,6 +2561,8 @@ int main(void) {
     test_kv_raw_robustness();
     test_kv_raw_in_tlv();
     test_kv_string_round_trip();
+    test_tlv_leads_the_payload();
+    test_tlv_string_leaves_the_fields_unaligned();
     test_node_definitions();
     test_node_receive_window();
     test_node_receive_kinds();

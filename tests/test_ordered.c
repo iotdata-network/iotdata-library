@@ -161,6 +161,28 @@ static void test_wire_identical_to_deferred(void) {
     PASS();
 }
 
+static void test_wire_identical_to_deferred_with_tlv(void) {
+    TEST("And still byte-for-byte with a TLV aboard, which the ordered mode has to INSERT");
+    /* THE CASE THE TEST ABOVE CANNOT MAKE. With the TLV block leading the payload (2026-12-16) the
+       two modes no longer differ merely in WHEN the fields are written: the ordered encoder has
+       already put them at the head of the payload before it learns there are TLVs at all, so
+       encode_end has to open a gap and move them. The deferred encoder simply writes the block
+       first. If those two ever disagree by one bit, this is where it shows -- and the bytes below
+       came from the deferred build encoding exactly these calls.
+       Read them: 20 07 00 0B is the header (variant 2), 0x70 the single presence byte (no ext, TLV set, slots 0
+       and 1 present), and then 0x12 0x04 DE AD BE EF -- the TLV, immediately, before any field. */
+    static const uint8_t expect[] = { 0x20, 0x07, 0x00, 0x0B, 0x70, 0x12, 0x04, 0xDE, 0xAD, 0xBE, 0xEF, 0x8D, 0xED, 0x46, 0xC0 };
+    begin(2, 7, 11);
+    ASSERT_OK(iotdata_encode_battery(&enc, 55, true), "battery");
+    ASSERT_OK(iotdata_encode_environment(&enc, 21.5f, 1013, 48), "environment");
+    const uint8_t payload[] = { 0xDE, 0xAD, 0xBE, 0xEF };
+    ASSERT_OK(iotdata_encode_tlv(&enc, 0x09, payload, sizeof(payload)), "a TLV, staged last and written FIRST");
+    finish();
+    ASSERT_EQ_U(pkt_len, sizeof(expect), "length");
+    ASSERT_EQ(memcmp(pkt, expect, sizeof(expect)), 0, "bytes");
+    PASS();
+}
+
 static void test_presence_region_shrinks(void) {
     TEST("The reserved presence region shrinks again when fewer bytes are needed");
     /* Variant 1 declares three presence bytes, so encode_begin reserves three before it knows
@@ -570,6 +592,7 @@ int main(void) {
 
     printf("\n--- Section 1: The packet on the wire ---\n");
     test_wire_identical_to_deferred();
+    test_wire_identical_to_deferred_with_tlv();
     test_presence_region_shrinks();
     test_presence_region_kept_when_needed();
 

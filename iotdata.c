@@ -287,6 +287,28 @@ static bool bits_write(uint8_t *buf, size_t buf_bits, size_t *bp, uint32_t value
         return false;
     }
 }
+
+#if defined(IOTDATA_OPERATE_ORDERED)
+static void bits_move(uint8_t *const buf, const size_t bb, const size_t dst, const size_t src, const size_t nbits) {
+    if (dst == src || nbits == 0u)
+        /* noop */;
+    else if (((dst | src) & 7u) == 0u && (dst + nbits + 7u) / 8u <= bb / 8u)
+        memmove(buf + dst / 8u, buf + src / 8u, (nbits + 7u) / 8u);
+#define _BIT_COPY(i_) \
+    do { \
+        const size_t s_ = src + (i_), d_ = dst + (i_); \
+        const uint8_t b_ = (uint8_t)((buf[s_ >> 3] >> (7u - (s_ & 7u))) & 1u); \
+        buf[d_ >> 3] = (uint8_t)((buf[d_ >> 3] & (uint8_t)~(1u << (7u - (d_ & 7u)))) | (uint8_t)(b_ << (7u - (d_ & 7u)))); \
+    } while (0)
+    else if (dst < src)
+        for (size_t i = 0; i < nbits; i++)
+            _BIT_COPY(i);
+    else
+        for (size_t i = nbits; i-- > 0;)
+            _BIT_COPY(i);
+#undef _BIT_COPY
+}
+#endif
 #endif
 
 #if !defined(IOTDATA_NO_DECODE) || !defined(IOTDATA_NO_DUMP)
@@ -737,9 +759,6 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
         return IOTDATA_ERR_CTX_INCOMPLETE_FIELDS;
 #endif
 
-    if (!iotdata_encode_tlv_data(enc->buf, bb, &enc->bp, enc))
-        return IOTDATA_ERR_BUF_TOO_SMALL;
-
     /* Presence */
     uint8_t pres[IOTDATA_PRES_MAXIMUM] = { 0 };
     int max_pres_needed = 1; /* always have pres0 */
@@ -752,17 +771,23 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
         }
     iotdata_encode_tlv_pres(enc, pres);
 
-    const int spare = (int)enc->pres_reserved - max_pres_needed;
-    if (spare > 0) {
-        const size_t payload_bit = enc->pres_bit + (size_t)enc->pres_reserved * 8;
-        memmove(enc->buf + (payload_bit / 8) - (size_t)spare, enc->buf + (payload_bit / 8), (enc->bp - payload_bit + 7) / 8);
-        enc->bp -= (size_t)spare * 8;
-    }
+    const size_t tlv_bits = iotdata_encode_tlv_bits(enc);
+    const size_t payload_bit = enc->pres_bit + (size_t)enc->pres_reserved * 8;
+    const size_t field_bits = enc->bp - payload_bit;
+    const size_t payload_bit_new = enc->pres_bit + (size_t)max_pres_needed * 8;
+    if (payload_bit_new + tlv_bits + field_bits > bb)
+        return IOTDATA_ERR_BUF_TOO_SMALL;
+    bits_move(enc->buf, bb, payload_bit_new + tlv_bits, payload_bit, field_bits);
+    enc->bp = payload_bit_new + tlv_bits + field_bits;
 
     size_t pp = enc->pres_bit;
     for (int i = 0; i < max_pres_needed; i++)
         if (!bits_write(enc->buf, bb, &pp, pres[i] | (i < (max_pres_needed - 1) ? IOTDATA_PRES_EXT : 0), 8))
             return IOTDATA_ERR_BUF_TOO_SMALL;
+    if (!iotdata_encode_tlv_data(enc->buf, bb, &pp, enc))
+        return IOTDATA_ERR_BUF_TOO_SMALL;
+    if (pp != payload_bit_new + tlv_bits)
+        return IOTDATA_ERR_BUF_OVERFLOW;
 
     size_t bp = enc->bp;
 
@@ -789,7 +814,9 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
         if (!bits_write(enc->buf, bb, &bp, pres[i] | (i < (max_pres_needed - 1) ? IOTDATA_PRES_EXT : 0), 8))
             return IOTDATA_ERR_BUF_TOO_SMALL;
 
-    /* Fields + TLV */
+    /* TLV + Fields */
+    if (!iotdata_encode_tlv_data(enc->buf, bb, &bp, enc))
+        return IOTDATA_ERR_BUF_TOO_SMALL;
     for (int si = 0; vdef && si < _iotdata_field_count(vdef->num_pres_bytes); si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type)) {
             const int pb = _iotdata_field_pres_byte(si);
@@ -797,8 +824,6 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
                 if (!_iotdata_encode_pack_field(enc->buf, bb, &bp, enc, vdef->fields[si].type))
                     return IOTDATA_ERR_BUF_TOO_SMALL;
         }
-    if (!iotdata_encode_tlv_data(enc->buf, bb, &bp, enc))
-        return IOTDATA_ERR_BUF_TOO_SMALL;
 
 #endif
 
@@ -1007,10 +1032,6 @@ iotdata_status_t iotdata_decode(const uint8_t *buf, size_t len, iotdata_decoder_
     dec->slots = IOTDATA_SLOT_EMPTY;
     const iotdata_variant_def_t *vdef = iotdata_get_variant(dec->variant);
 #if defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
-    /* No map, so no field widths, so no way to know where the TLVs begin: a
-       frame carrying data fields must be refused rather than misread. Bit 6 of
-       pres0 marks TLVs and bit 7 the extension, so the data-field bits are the
-       low 6 of pres0 and the low 7 of every presence byte after it. */
     if ((pres[0] & (uint8_t)((1U << IOTDATA_PRES0_DATA_FIELDS) - 1U)))
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
     for (int i = 1; i < num_pres; i++)
@@ -1020,6 +1041,9 @@ iotdata_status_t iotdata_decode(const uint8_t *buf, size_t len, iotdata_decoder_
     if (!vdef)
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
 #endif
+
+    if (!iotdata_decode_tlv_data(buf, bb, &bp, dec, pres[0]))
+        return IOTDATA_ERR_DECODE_TRUNCATED;
     const int slot_count = !vdef ? 0 : ((_iotdata_field_count(num_pres) < IOTDATA_MAX_DATA_FIELDS) ? _iotdata_field_count(num_pres) : IOTDATA_MAX_DATA_FIELDS);
     for (int si = 0; si < slot_count; si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type) && _iotdata_field_pres_byte(si) < num_pres && pres[_iotdata_field_pres_byte(si)] & (1U << _iotdata_field_pres_bit(si))) {
@@ -1040,29 +1064,10 @@ iotdata_status_t iotdata_decode(const uint8_t *buf, size_t len, iotdata_decoder_
     dec->slot_count = (int8_t)slot_count;
     dec->slot_cur = 0;
 
-    if ((pres[0] & IOTDATA_PRES_TLV)) {
-        for (int si = 0; si < slot_count; si++)
-            if (IOTDATA_SLOT_PRESENT(dec->slots, si)) {
-                const iotdata_field_type_t t = vdef->fields[si].type;
-                const iotdata_field_ops_t *const ops = ((int)t >= 0 && (int)t < IOTDATA_FIELD_COUNT) ? _iotdata_field_ops[t] : NULL;
-                if (!ops || !ops->unpack)
-                    return IOTDATA_ERR_DECODE_TRUNCATED;
-                iotdata_field_any_t skip;
-                if (!ops->unpack(buf, bb, &bp, &skip))
-                    return IOTDATA_ERR_DECODE_TRUNCATED;
-            }
-    }
-
-    if (!iotdata_decode_tlv_data(buf, bb, &bp, dec, pres[0]))
-        return IOTDATA_ERR_DECODE_TRUNCATED;
-
     dec->packed_bits = len * 8;
     dec->packed_bytes = len;
     return IOTDATA_OK;
 #else
-    if (!iotdata_decode_tlv_data(buf, bb, &bp, dec, pres[0]))
-        return IOTDATA_ERR_DECODE_TRUNCATED;
-
     dec->packed_bits = bp;
     dec->packed_bytes = bits_to_bytes(bp);
     return IOTDATA_OK;
@@ -1336,11 +1341,11 @@ static iotdata_status_t _iotdata_dump_build(iotdata_dump_t *dump, const uint8_t 
     if (!vdef)
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
 #endif
+    n = iotdata_dump_tlv(buf, bb, &bp, dump, n, "tlv", pres[0]);
     for (int si = 0; vdef && si < _iotdata_field_count(num_pres) && si < IOTDATA_MAX_DATA_FIELDS; si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type))
             if (_iotdata_field_pres_byte(si) < num_pres && pres[_iotdata_field_pres_byte(si)] & (1U << _iotdata_field_pres_bit(si)))
                 n = _iotdata_dump_build_field(buf, bb, &bp, dump, n, vdef->fields[si].type, vdef->fields[si].label);
-    n = iotdata_dump_tlv(buf, bb, &bp, dump, n, "tlv", pres[0]);
 
     dump->count = (size_t)n;
     dump->packed_bits = bp;

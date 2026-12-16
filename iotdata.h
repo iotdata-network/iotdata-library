@@ -162,6 +162,9 @@ static inline uint16_t iotdata_sequence_next(const uint16_t seq) {
  *
  * This implementation limits to a total of 4 presence bytes, i.e. 48 slots,
  * but that is not a limitation in the protocol.
+ *
+ * [ header 32 bits ][ presence 1..4 bytes ][ TLVs, if bit 6 ][ fields ]
+ *
  * -------------------------------------------------------------------------*/
 
 #define IOTDATA_PRES_TLV          (1U << 6)

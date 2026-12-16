@@ -629,8 +629,7 @@ static int _dump_tlv_data(size_t *const bp, iotdata_dump_t *const dump, int n, c
     *bp += data_bits;
     return n;
 }
-static int dump_tlv(const uint8_t *const buf, const size_t bb, size_t *const bp, iotdata_dump_t *const dump, int n, const char *const label) {
-    (void)label;
+static int dump_tlv(const uint8_t *const buf, const size_t bb, size_t *const bp, iotdata_dump_t *const dump, int n, __attribute__((unused)) const char *const label) {
     bool more = true;
     int tlv_idx = 0;
     while (more && *bp + IOTDATA_TLV_HEADER_BITS <= bb) {
@@ -694,6 +693,15 @@ static bool iotdata_encode_tlv_data(uint8_t *const buf, const size_t bb, size_t 
         return pack_tlv(buf, bb, bp, enc);
     return true;
 }
+#if defined(IOTDATA_OPERATE_ORDERED)
+static size_t iotdata_encode_tlv_bits(const iotdata_encoder_t *const enc) {
+    size_t bits = 0u;
+    if (IOTDATA_FIELD_PRESENT(enc->fields, IOTDATA_FIELD_TLV))
+        for (int i = 0; i < enc->tlv_count; i++)
+            bits += (size_t)IOTDATA_TLV_HEADER_BITS + (size_t)enc->tlv[i].length * (size_t)(enc->tlv[i].format == IOTDATA_TLV_FMT_STRING ? IOTDATA_TLV_CHAR_BITS : 8);
+    return bits;
+}
+#endif
 #endif
 
 #if !defined(IOTDATA_NO_DECODE)
@@ -738,69 +746,49 @@ static void iotdata_print_tlv(const iotdata_decoder_t *const dec, iotdata_buf_t 
 #else /* !IOTDATA_ENABLE_TLV: empty stubs with matching signatures */
 
 #if !defined(IOTDATA_NO_ENCODE)
-static inline void iotdata_encode_tlv_begin(iotdata_encoder_t *const enc) {
-    (void)enc;
+static inline void iotdata_encode_tlv_begin(__attribute__((unused)) iotdata_encoder_t *const enc) {
 }
-static inline void iotdata_encode_tlv_pres(const iotdata_encoder_t *const enc, uint8_t *const pres) {
-    (void)enc;
-    (void)pres;
+static inline void iotdata_encode_tlv_pres(__attribute__((unused)) const iotdata_encoder_t *const enc, __attribute__((unused)) uint8_t *const pres) {
 }
-static inline bool iotdata_encode_tlv_data(uint8_t *const buf, const size_t bb, size_t *const bp, const iotdata_encoder_t *const enc) {
-    (void)buf;
-    (void)bb;
-    (void)bp;
-    (void)enc;
+static inline bool iotdata_encode_tlv_data(__attribute__((unused)) uint8_t *const buf, __attribute__((unused)) const size_t bb, __attribute__((unused)) size_t *const bp, __attribute__((unused)) const iotdata_encoder_t *const enc) {
     return true;
 }
+#if defined(IOTDATA_OPERATE_ORDERED) /* measured only where the gap must be opened */
+static inline size_t iotdata_encode_tlv_bits(__attribute__((unused)) const iotdata_encoder_t *const enc) {
+    return 0u;
+}
+#endif
 #endif
 
 #if !defined(IOTDATA_NO_DECODE)
-static inline bool iotdata_decode_tlv_data(const uint8_t *const buf, const size_t bb, size_t *const bp, iotdata_decoder_t *const dec, const uint8_t pres0) {
-    (void)buf;
-    (void)bb;
-    (void)bp;
-    (void)dec;
-    (void)pres0;
+static inline bool iotdata_decode_tlv_data(__attribute__((unused)) const uint8_t *const buf, __attribute__((unused)) const size_t bb, __attribute__((unused)) size_t *const bp, __attribute__((unused)) iotdata_decoder_t *const dec,
+                                           __attribute__((unused)) const uint8_t pres0) {
     return true;
 }
 #endif
 
 #if !defined(IOTDATA_NO_JSON) && !defined(IOTDATA_NO_DECODE)
-static inline void iotdata_decode_tlv_json_set(cJSON *const root, const iotdata_decoder_t *const dec, const char *const label, iotdata_decode_to_json_scratch_t *const scratch) {
-    (void)root;
-    (void)dec;
-    (void)label;
-    (void)scratch;
+static inline void iotdata_decode_tlv_json_set(__attribute__((unused)) cJSON *const root, __attribute__((unused)) const iotdata_decoder_t *const dec, __attribute__((unused)) const char *const label,
+                                               __attribute__((unused)) iotdata_decode_to_json_scratch_t *const scratch) {
 }
 #endif
 
 #if !defined(IOTDATA_NO_JSON) && !defined(IOTDATA_NO_ENCODE)
-static inline iotdata_status_t iotdata_encode_tlv_json_get(cJSON *const root, iotdata_encoder_t *const enc, const char *const label, iotdata_encode_from_json_scratch_t *const scratch) {
-    (void)root;
-    (void)enc;
-    (void)label;
-    (void)scratch;
+static inline iotdata_status_t iotdata_encode_tlv_json_get(__attribute__((unused)) cJSON *const root, __attribute__((unused)) iotdata_encoder_t *const enc, __attribute__((unused)) const char *const label,
+                                                           __attribute__((unused)) iotdata_encode_from_json_scratch_t *const scratch) {
     return IOTDATA_OK;
 }
 #endif
 
 #if !defined(IOTDATA_NO_DUMP)
-static inline int iotdata_dump_tlv(const uint8_t *const buf, const size_t bb, size_t *const bp, iotdata_dump_t *const dump, int n, const char *const label, const uint8_t pres0) {
-    (void)buf;
-    (void)bb;
-    (void)bp;
-    (void)dump;
-    (void)label;
-    (void)pres0;
+static inline int iotdata_dump_tlv(__attribute__((unused)) const uint8_t *const buf, __attribute__((unused)) const size_t bb, __attribute__((unused)) size_t *const bp, __attribute__((unused)) iotdata_dump_t *const dump,
+                                   __attribute__((unused)) int n, __attribute__((unused)) const char *const label, __attribute__((unused)) const uint8_t pres0) {
     return n;
 }
 #endif
 
 #if !defined(IOTDATA_NO_PRINT) && !defined(IOTDATA_NO_DECODE)
-static inline void iotdata_print_tlv(const iotdata_decoder_t *const dec, iotdata_buf_t *const bp, const char *const label) {
-    (void)dec;
-    (void)bp;
-    (void)label;
+static inline void iotdata_print_tlv(__attribute__((unused)) const iotdata_decoder_t *const dec, __attribute__((unused)) iotdata_buf_t *const bp, __attribute__((unused)) const char *const label) {
 }
 #endif
 
