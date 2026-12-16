@@ -738,7 +738,9 @@ iotdata_status_t iotdata_encode_begin(iotdata_encoder_t *enc, uint8_t *buf, size
         }
 #endif
 
+#if defined(IOTDATA_ENABLE_TLV)
     iotdata_encode_tlv_begin(enc);
+#endif
     return IOTDATA_OK;
 }
 
@@ -769,9 +771,12 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
             if (pb >= max_pres_needed)
                 max_pres_needed = pb + 1;
         }
+#if defined(IOTDATA_ENABLE_TLV)
     iotdata_encode_tlv_pres(enc, pres);
-
     const size_t tlv_bits = iotdata_encode_tlv_bits(enc);
+#else
+    const size_t tlv_bits = 0u;
+#endif
     const size_t payload_bit = enc->pres_bit + (size_t)enc->pres_reserved * 8;
     const size_t field_bits = enc->bp - payload_bit;
     const size_t payload_bit_new = enc->pres_bit + (size_t)max_pres_needed * 8;
@@ -784,8 +789,10 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
     for (int i = 0; i < max_pres_needed; i++)
         if (!bits_write(enc->buf, bb, &pp, pres[i] | (i < (max_pres_needed - 1) ? IOTDATA_PRES_EXT : 0), 8))
             return IOTDATA_ERR_BUF_TOO_SMALL;
+#if defined(IOTDATA_ENABLE_TLV)
     if (!iotdata_encode_tlv_data(enc->buf, bb, &pp, enc))
         return IOTDATA_ERR_BUF_TOO_SMALL;
+#endif
     if (pp != payload_bit_new + tlv_bits)
         return IOTDATA_ERR_BUF_OVERFLOW;
 
@@ -809,14 +816,18 @@ iotdata_status_t iotdata_encode_end(iotdata_encoder_t *enc, size_t *out_bytes) {
             if (pb >= max_pres_needed)
                 max_pres_needed = pb + 1;
         }
+#if defined(IOTDATA_ENABLE_TLV)
     iotdata_encode_tlv_pres(enc, pres);
+#endif
     for (int i = 0; i < max_pres_needed; i++)
         if (!bits_write(enc->buf, bb, &bp, pres[i] | (i < (max_pres_needed - 1) ? IOTDATA_PRES_EXT : 0), 8))
             return IOTDATA_ERR_BUF_TOO_SMALL;
 
     /* TLV + Fields */
+#if defined(IOTDATA_ENABLE_TLV)
     if (!iotdata_encode_tlv_data(enc->buf, bb, &bp, enc))
         return IOTDATA_ERR_BUF_TOO_SMALL;
+#endif
     for (int si = 0; vdef && si < _iotdata_field_count(vdef->num_pres_bytes); si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type)) {
             const int pb = _iotdata_field_pres_byte(si);
@@ -1042,8 +1053,13 @@ iotdata_status_t iotdata_decode(const uint8_t *buf, size_t len, iotdata_decoder_
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
 #endif
 
+#if defined(IOTDATA_ENABLE_TLV)
     if (!iotdata_decode_tlv_data(buf, bb, &bp, dec, pres[0]))
         return IOTDATA_ERR_DECODE_TRUNCATED;
+#else
+    if (pres[0] & IOTDATA_PRES_TLV)
+        return IOTDATA_ERR_DECODE_TLV_UNSUPPORTED;
+#endif
     const int slot_count = !vdef ? 0 : ((_iotdata_field_count(num_pres) < IOTDATA_MAX_DATA_FIELDS) ? _iotdata_field_count(num_pres) : IOTDATA_MAX_DATA_FIELDS);
     for (int si = 0; si < slot_count; si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type) && _iotdata_field_pres_byte(si) < num_pres && pres[_iotdata_field_pres_byte(si)] & (1U << _iotdata_field_pres_bit(si))) {
@@ -1094,6 +1110,14 @@ iotdata_status_t iotdata_decode(const uint8_t *buf, size_t len, iotdata_decoder_
         return "Decoding buffer too short for content";
 #else
 #define _IOTDATA_ERR_DECODE
+#endif
+
+#if !defined(IOTDATA_ENABLE_TLV) && (!defined(IOTDATA_NO_DECODE) || !defined(IOTDATA_NO_DUMP))
+#define _IOTDATA_ERR_DECODE_TLV \
+    case IOTDATA_ERR_DECODE_TLV_UNSUPPORTED: \
+        return "Decoding frame carries TLVs and TLV is not in this build";
+#else
+#define _IOTDATA_ERR_DECODE_TLV
 #endif
 
 /* =========================================================================
@@ -1167,7 +1191,9 @@ iotdata_status_t iotdata_decode_to_json(const uint8_t *buf, size_t len, char **j
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type) && IOTDATA_SLOT_PRESENT(dec->slots, si))
             _iotdata_decode_to_json_set_field(root, dec, vdef->fields[si].type, vdef->fields[si].label, scratch);
 #endif
+#if defined(IOTDATA_ENABLE_TLV)
     iotdata_decode_tlv_json_set(root, dec, "data", scratch);
+#endif
 
     *json_out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -1225,10 +1251,12 @@ iotdata_status_t iotdata_encode_from_json(const char *json, uint8_t *buf, size_t
                 cJSON_Delete(root);
                 return rc;
             }
+#if defined(IOTDATA_ENABLE_TLV)
     if ((rc = iotdata_encode_tlv_json_get(root, enc, "data", scratch)) != IOTDATA_OK) {
         cJSON_Delete(root);
         return rc;
     }
+#endif
 
     rc = iotdata_encode_end(enc, out_bytes);
     cJSON_Delete(root);
@@ -1341,7 +1369,12 @@ static iotdata_status_t _iotdata_dump_build(iotdata_dump_t *dump, const uint8_t 
     if (!vdef)
         return IOTDATA_ERR_HDR_VARIANT_UNKNOWN;
 #endif
+#if defined(IOTDATA_ENABLE_TLV)
     n = iotdata_dump_tlv(buf, bb, &bp, dump, n, "tlv", pres[0]);
+#else
+    if (pres[0] & IOTDATA_PRES_TLV)
+        return IOTDATA_ERR_DECODE_TLV_UNSUPPORTED;
+#endif
     for (int si = 0; vdef && si < _iotdata_field_count(num_pres) && si < IOTDATA_MAX_DATA_FIELDS; si++)
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type))
             if (_iotdata_field_pres_byte(si) < num_pres && pres[_iotdata_field_pres_byte(si)] & (1U << _iotdata_field_pres_bit(si)))
@@ -1441,7 +1474,9 @@ static iotdata_status_t _iotdata_print_decoded(const iotdata_decoder_t *dec, iot
         if (IOTDATA_FIELD_VALID(vdef->fields[si].type) && IOTDATA_SLOT_PRESENT(dec->slots, si))
             _iotdata_print_field(dec, bp, vdef->fields[si].type, vdef->fields[si].label);
 #endif
+#if defined(IOTDATA_ENABLE_TLV)
     iotdata_print_tlv(dec, bp, "Data");
+#endif
 
     return IOTDATA_OK;
 }
@@ -1505,6 +1540,7 @@ const char *iotdata_strerror(iotdata_status_t status) {
         _IOTDATA_ERR_HDR
         _IOTDATA_ERR_ENCODE
         _IOTDATA_ERR_DECODE
+        _IOTDATA_ERR_DECODE_TLV
         _IOTDATA_ERR_ORDERED
         _IOTDATA_ERR_JSON
         _IOTDATA_ERR_DUMP

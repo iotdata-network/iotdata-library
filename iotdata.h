@@ -206,7 +206,11 @@ _Static_assert(IOTDATA_FIELD_COUNT <= IOTDATA_FIELD_TLV_RESERVED_ID, "field ordi
 #define IOTDATA_FIELD_PRESENT(mask, id) (((mask) >> (id)) & 1U)
 #define IOTDATA_FIELD_SET(mask, id)     ((mask) |= ((iotdata_field_t)1 << (id)))
 #define IOTDATA_FIELD_CLR(mask, id)     ((mask) &= ~((iotdata_field_t)1 << (id)))
-#define IOTDATA_FIELD_VALID(id)         ((id) != IOTDATA_FIELD_NONE && !IOTDATA_FIELD_RESERVED(id))
+#if defined(IOTDATA_ENABLE_TLV)
+#define IOTDATA_FIELD_VALID(id) ((id) != IOTDATA_FIELD_NONE && !IOTDATA_FIELD_RESERVED(id))
+#else
+#define IOTDATA_FIELD_VALID(id) ((id) != IOTDATA_FIELD_NONE)
+#endif
 
 /* ---------------------------------------------------------------------------
  * Presence by SLOT
@@ -284,6 +288,9 @@ typedef enum iotdata_status_t_ {
 #elif !defined(IOTDATA_NO_DUMP)
     IOTDATA_ERR_DECODE_SHORT,
     IOTDATA_ERR_DECODE_TRUNCATED,
+#endif
+#if !defined(IOTDATA_ENABLE_TLV) && (!defined(IOTDATA_NO_DECODE) || !defined(IOTDATA_NO_DUMP))
+    IOTDATA_ERR_DECODE_TLV_UNSUPPORTED,
 #endif
 #if !defined(IOTDATA_NO_DUMP)
     IOTDATA_ERR_DUMP_ALLOC,

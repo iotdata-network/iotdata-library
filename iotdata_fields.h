@@ -64,7 +64,9 @@ struct iotdata_decoder_t_;
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
+#if defined(IOTDATA_ENABLE_TLV)
 #include "iotdata_fields_tlv.h"
+#endif
 #include "iotdata_fields_generated.h"
 #if defined(IOTDATA_FIELDS_IMPLEMENTATION)
 #include "iotdata_fields_impl_image.h"

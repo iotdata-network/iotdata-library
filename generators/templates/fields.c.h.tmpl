@@ -217,48 +217,84 @@ static inline uint32_t iotdata_datetime_convert_utc_to_seconds_from_year_start(c
 #define IOTDATA_FIELDS_SELECTED(F) \
 {{#each field}}    IOTDATA_FIELDS_DEF_{{NAME}}(F){{#if notlast}} \{{/if}}
 {{/each}}
+#if defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_RESERVED(F) IOTDATA_FIELDS_DEF_TLV(F)
+#else
+#define IOTDATA_FIELDS_RESERVED(F)
+#endif
 
 #define IOTDATA_FIELDS_MEM_ENCODER_FIELDS \
 {{#each field}}{{#if mem_single}}    IOTDATA_FIELDS_MEM_{{NAME}}{{/if}}{{#if mem_split}}    IOTDATA_FIELDS_MEM_{{NAME}}_ENCODE{{/if}}{{#if notlast}} \{{/if}}
 {{/each}}
-#if defined(IOTDATA_OPERATE_ORDERED)
+#if defined(IOTDATA_OPERATE_ORDERED) && defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_MEM_ENCODER IOTDATA_FIELDS_DAT_TLV_ENCODE
-#else
+#elif defined(IOTDATA_OPERATE_ORDERED)
+#define IOTDATA_FIELDS_MEM_ENCODER
+#elif defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_MEM_ENCODER \
     IOTDATA_FIELDS_MEM_ENCODER_FIELDS \
     IOTDATA_FIELDS_DAT_TLV_ENCODE
+#else
+#define IOTDATA_FIELDS_MEM_ENCODER \
+    IOTDATA_FIELDS_MEM_ENCODER_FIELDS
 #endif
 
 #define IOTDATA_FIELDS_MEM_DECODER_FIELDS \
 {{#each field}}{{#if mem_single}}    IOTDATA_FIELDS_MEM_{{NAME}}{{/if}}{{#if mem_split}}    IOTDATA_FIELDS_MEM_{{NAME}}_DECODE{{/if}}{{#if notlast}} \{{/if}}
 {{/each}}
-#if defined(IOTDATA_OPERATE_ORDERED)
+#if defined(IOTDATA_OPERATE_ORDERED) && defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_MEM_DECODER IOTDATA_FIELDS_DAT_TLV_DECODE
-#else
+#elif defined(IOTDATA_OPERATE_ORDERED)
+#define IOTDATA_FIELDS_MEM_DECODER
+#elif defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_MEM_DECODER \
     IOTDATA_FIELDS_MEM_DECODER_FIELDS \
     IOTDATA_FIELDS_DAT_TLV_DECODE
+#else
+#define IOTDATA_FIELDS_MEM_DECODER \
+    IOTDATA_FIELDS_MEM_DECODER_FIELDS
 #endif
 
 #define IOTDATA_FIELDS_OPS(E) \
 {{#each field}}    IOTDATA_FIELDS_OPS_{{NAME}}(E){{#if notlast}} \{{/if}}
 {{/each}}
+#if defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_ERR_IDENTS(S) \
     IOTDATA_FIELDS_ERR_IDENTS_TLV(S) \
 {{#each field}}    IOTDATA_FIELDS_ERR_IDENTS_{{NAME}}(S){{#if notlast}} \{{/if}}
 {{/each}}
+#else
+#define IOTDATA_FIELDS_ERR_IDENTS(S) \
+{{#each field}}    IOTDATA_FIELDS_ERR_IDENTS_{{NAME}}(S){{#if notlast}} \{{/if}}
+{{/each}}
+#endif
+#if defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_ERR_STRINGS(D) \
     IOTDATA_FIELDS_ERR_STRINGS_TLV(D) \
 {{#each field}}    IOTDATA_FIELDS_ERR_STRINGS_{{NAME}}(D){{#if notlast}} \{{/if}}
 {{/each}}
+#else
+#define IOTDATA_FIELDS_ERR_STRINGS(D) \
+{{#each field}}    IOTDATA_FIELDS_ERR_STRINGS_{{NAME}}(D){{#if notlast}} \{{/if}}
+{{/each}}
+#endif
+#if defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_ENCODE_FROM_JSON_SCRATCH \
     IOTDATA_IMAGE_ENCODE_FROM_JSON_SCRATCH \
     IOTDATA_TLV_ENCODE_FROM_JSON_SCRATCH
+#else
+#define IOTDATA_FIELDS_ENCODE_FROM_JSON_SCRATCH \
+    IOTDATA_IMAGE_ENCODE_FROM_JSON_SCRATCH
+#endif
 
+#if defined(IOTDATA_ENABLE_TLV)
 #define IOTDATA_FIELDS_DECODE_TO_JSON_SCRATCH \
     IOTDATA_IMAGE_DECODE_TO_JSON_SCRATCH \
     IOTDATA_TLV_DECODE_TO_JSON_SCRATCH
+#else
+#define IOTDATA_FIELDS_DECODE_TO_JSON_SCRATCH \
+    IOTDATA_IMAGE_DECODE_TO_JSON_SCRATCH
+#endif
 
 #if !defined(IOTDATA_NO_DECODE)
 typedef union {
