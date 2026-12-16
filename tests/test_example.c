@@ -5,13 +5,19 @@
  * test_example.c - test example for builtin (weather station) variant
  *
  * Generates random-walk weather data using the built-in weather station
- * variant map.  Every 30 seconds it encodes a packet and displays:
+ * variant map.  Each cycle it encodes a packet and displays:
  *   1. The sensor values before encoding
  *   2. A hex dump of the encoded binary
  *   3. The iotdata diagnostic dump
  *
- * Every 5 minutes (10th packet), position and datetime are also included,
- * triggering the extension byte.
+ * Every 10th packet, position and datetime are also included, triggering
+ * the extension byte -- and cycle 0 is one of them, so a short default run
+ * still shows both packet shapes.
+ *
+ * IT ENDS BY DEFAULT, which is the point of the cycle/interval options: this
+ * binary is reached by `make tests`, and a demo that waits for Ctrl-C there
+ * is a suite that never reports. `--forever` is the old behaviour, asked for
+ * rather than assumed.
  *
  * Runs until terminated with Ctrl-C.
  */
@@ -30,6 +36,12 @@
 /* ---------------------------------------------------------------------------
  * Signal handling
  * -------------------------------------------------------------------------*/
+
+/* ONE OR TWO CYCLES IS ENOUGH TO BE A TEST: cycle 0 is a full report and cycle 1 a plain one, so
+   two covers both shapes of packet this example exists to show. */
+#define CYCLES_DEFAULT   2
+#define INTERVAL_DEFAULT 1
+#define INTERVAL_FOREVER 30
 
 static volatile sig_atomic_t running = 1;
 
@@ -342,7 +354,34 @@ static void encode_and_display(sensor_state_t *s, int full) {
  * Main loop
  * -------------------------------------------------------------------------*/
 
-int main(void) {
+static void usage(const char *const argv0) {
+    printf("usage: %s [--cycles N] [--interval SECONDS] [--forever]\n", argv0);
+    printf("  --cycles N          how many packets to encode, then stop (default %d)\n", CYCLES_DEFAULT);
+    printf("  --interval SECONDS  seconds between packets (default %d, or %d with --forever)\n", INTERVAL_DEFAULT, INTERVAL_FOREVER);
+    printf("  --forever           run until Ctrl-C, at the demo's own cadence\n");
+}
+
+int main(int argc, char **argv) {
+
+    /* A BOUNDED RUN IS A SMOKE TEST AND AN UNBOUNDED ONE IS A DEMO, so they do not share a cadence:
+       the default compresses the interval to get both packet shapes out in a couple of seconds,
+       while --forever restores the half-minute the banner used to promise unconditionally. Either
+       can be overridden, and an explicit --interval wins in both modes. */
+    int cycles = CYCLES_DEFAULT, interval = -1;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--forever") == 0)
+            cycles = 0; /* 0 means no limit */
+        else if (strcmp(argv[i], "--cycles") == 0 && i + 1 < argc)
+            cycles = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--interval") == 0 && i + 1 < argc)
+            interval = atoi(argv[++i]);
+        else {
+            usage(argv[0]);
+            return (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) ? 0 : 1;
+        }
+    }
+    if (interval < 0)
+        interval = (cycles == 0) ? INTERVAL_FOREVER : INTERVAL_DEFAULT;
 
     struct sigaction sa = { .sa_handler = sigint_handler, .sa_flags = 0 };
     sigemptyset(&sa.sa_mask);
@@ -357,23 +396,30 @@ int main(void) {
     printf("╔══════════════════════════════════════════════════╗\n");
     printf("║  iotdata weather station simulator               ║\n");
     printf("║  Station 42 — variant 0 (weather_station)        ║\n");
-    printf("║  30s reports / 5min full reports with position   ║\n");
-    printf("║  Press Ctrl-C to stop                            ║\n");
     printf("╚══════════════════════════════════════════════════╝\n");
+    /* THE BANNER STATES WHAT THIS RUN WILL DO, not what the demo used to do: a fixed "30s reports"
+       line was wrong for every run but one, and a reader checking whether a short run was truncated
+       had nothing to check it against. */
+    if (cycles == 0)
+        printf("  every %ds, full report every 10th, until Ctrl-C\n\n", interval);
+    else
+        printf("  %d cycle(s), %ds apart, full report every 10th (--forever to keep going)\n\n", cycles, interval);
     printf("\n");
 
     int tick = 0;
-    while (running) {
+    while (running && (cycles == 0 || tick < cycles)) {
         state_step(&state);
-        /* Every 10th tick (5 minutes) is a full report */
+        /* Every 10th tick is a full report, cycle 0 included */
         int full_report = (tick % 10 == 0);
         encode_and_display(&state, full_report);
-        /* Sleep 30 seconds, but check running each second for fast exit */
-        for (int i = 0; i < 30 && running; i++)
-            sleep(1);
         tick++;
+        /* NOT AFTER THE LAST ONE: a bounded run that sleeps out its final interval spends most of
+           its wall clock doing nothing, which is the whole complaint about this binary. */
+        if (running && (cycles == 0 || tick < cycles))
+            for (int i = 0; i < interval && running; i++)
+                sleep(1); /* a second at a time, so Ctrl-C is felt within one */
     }
 
-    printf("\n  Stopped after %d packets.\n\n", tick);
+    printf("\n  %s after %d packet(s).\n\n", running ? "Finished" : "Stopped", tick);
     return 0;
 }

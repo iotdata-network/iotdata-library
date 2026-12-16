@@ -402,7 +402,7 @@ prettier:
 	prettier --write $$(find . -name build -prune -o \( -name '*.md' \) -print)
 
 clean:
-	rm -f $(LIB_OBJ) $(LIB_STATIC) $(TEST_VARIANT_WEATHER_STATION_BIN) $(TEST_VARIANT_CUSTOM_BIN) $(TEST_COMPLETE_BIN) $(TEST_FAILURES_BIN) $(TEST_EXAMPLE_BIN) $(VERSION_BINS) $(MINIMAL_OBJ) $(STACK_USAGE_FILE_LIST)
+	rm -f $(LIB_OBJ) $(LIB_STATIC) $(SUITES_DEFERRED) $(SUITES_ORDERED) $(TEST_EXAMPLE_BIN) $(VERSION_BINS) $(MINIMAL_OBJ) $(STACK_USAGE_FILE_LIST)
 
 .PHONY: all test-variant-weather-station test-variant-custom test-complete test-failures test-suites test-example test-versions test-selective test-16bit tests lib format clean minimal
 
