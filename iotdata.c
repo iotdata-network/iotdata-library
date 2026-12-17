@@ -32,10 +32,7 @@
 /* =========================================================================
  * Variant maps
  *
- * A build must declare ONE of three things. There is deliberately NO default:
- * a map that installs itself is a silent decision, and the node then answers
- * VARIANT with a map nobody chose and nothing in the build records. Saying so
- * costs one line, and cannot be got wrong quietly.
+ * A build must declare ONE of three things, and there is no default.
  *
  *   IOTDATA_VARIANT_MAPS <sym> + IOTDATA_VARIANT_MAPS_COUNT <n>
  *       an external suite -- normally injected as -DIOTDATA_VARIANT="<file>"
@@ -51,19 +48,17 @@
  *       NULL, an encoded frame is a header + one empty presence byte + TLVs,
  *       and a frame arriving WITH data fields is refused -- without a map
  *       their widths, and so where the TLVs begin, are unknowable.
+ *
  * ========================================================================= */
 
-/* Saying nothing is caught at the bottom of this chain. Saying two contradictory things
-   has to be caught here, or the chain just picks one and the loser goes quiet. */
 #if defined(IOTDATA_VARIANT_MAPS) != defined(IOTDATA_VARIANT_MAPS_COUNT)
-#error "iotdata: an external variant suite needs BOTH IOTDATA_VARIANT_MAPS (the array symbol) and IOTDATA_VARIANT_MAPS_COUNT (how many entries it has); only one of the two was defined."
+#error "iotdata: an external variant suite needs BOTH IOTDATA_VARIANT_MAPS (the array symbol) and IOTDATA_VARIANT_MAPS_COUNT (how many entries it has); but only one was defined."
 #endif
 #if defined(IOTDATA_VARIANT_MAPS) && defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION)
-#error \
-    "iotdata: IOTDATA_VARIANT_MAPS_WEATHER_STATION and an external IOTDATA_VARIANT_MAPS suite are both defined, and they are alternatives -- the suite would win and the default's field enables would be left switched on behind it. Define one."
+#error "iotdata: IOTDATA_VARIANT_MAPS_WEATHER_STATION and an external IOTDATA_VARIANT_MAPS suite are both defined, but they are alternatives: define only one."
 #endif
 #if defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED) && (defined(IOTDATA_VARIANT_MAPS) || defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION))
-#error "iotdata: IOTDATA_VARIANT_MAPS_NOT_INSTALLED says this build holds no variant maps, but a map set is defined as well. Define one."
+#error "iotdata: IOTDATA_VARIANT_MAPS_NOT_INSTALLED says this build holds no variant maps, but a map set is defined as well: define one."
 #endif
 
 #if defined(IOTDATA_VARIANT_MAPS) && defined(IOTDATA_VARIANT_MAPS_COUNT)
@@ -80,9 +75,7 @@ extern const iotdata_variant_def_t IOTDATA_VARIANT_MAPS[];
 #endif
 
 const iotdata_variant_def_t *iotdata_get_variant(uint8_t variant) {
-    if (variant < IOTDATA_VARIANT_MAPS_COUNT)
-        return &IOTDATA_VARIANT_MAPS[variant];
-    return NULL;
+    return variant < IOTDATA_VARIANT_MAPS_COUNT ? &IOTDATA_VARIANT_MAPS[variant] : NULL;
 }
 
 #elif defined(IOTDATA_VARIANT_MAPS_WEATHER_STATION)
@@ -116,24 +109,19 @@ static const iotdata_variant_def_t IOTDATA_WEATHER_STATION_VARIANTS[IOTDATA_VARI
 };
 
 const iotdata_variant_def_t *iotdata_get_variant(uint8_t variant) {
-    if (variant < IOTDATA_VARIANT_MAPS_WEATHER_STATION_COUNT)
-        return &IOTDATA_WEATHER_STATION_VARIANTS[variant];
-    return NULL;
+    return variant < IOTDATA_VARIANT_MAPS_WEATHER_STATION_COUNT ? &IOTDATA_WEATHER_STATION_VARIANTS[variant] : NULL;
 }
 
 #elif defined(IOTDATA_VARIANT_MAPS_NOT_INSTALLED)
 
-/* A TLV-only node: it carries no variant maps, by declaration. */
-
-const iotdata_variant_def_t *iotdata_get_variant(uint8_t variant) {
-    (void)variant;
+const iotdata_variant_def_t *iotdata_get_variant(__attribute__((unused)) uint8_t variant) {
     return NULL;
 }
 
 #else
 
 #error \
-    "iotdata: no variant maps declared. Define ONE of: IOTDATA_VARIANT_MAPS + IOTDATA_VARIANT_MAPS_COUNT (an external suite, normally -DIOTDATA_VARIANT=\"<file>\" with iotdata_variant.h included BEFORE iotdata.c); IOTDATA_VARIANT_MAPS_WEATHER_STATION (the built-in single weather_station map); or IOTDATA_VARIANT_MAPS_NOT_INSTALLED (a TLV-only node, no maps). There is no default on purpose -- an implicit map is a silent decision."
+    "iotdata: no variant maps declared. Define ONE of: IOTDATA_VARIANT_MAPS + IOTDATA_VARIANT_MAPS_COUNT (an external suite, normally -DIOTDATA_VARIANT=\"<file>\" with iotdata_variant.h included BEFORE iotdata.c); IOTDATA_VARIANT_MAPS_WEATHER_STATION (the built-in single weather_station map); or IOTDATA_VARIANT_MAPS_NOT_INSTALLED (a TLV-only node, no maps). There is no default."
 
 #endif /* IOTDATA_VARIANT_MAPS */
 
@@ -563,9 +551,6 @@ static const char *_padd(const char *label) {
 
 #if !defined(IOTDATA_NO_DUMP)
 #if defined(IOTDATA_NO_FLOATING)
-// INLINE FOR THE SAME REASON AS json_add_number_fixed BELOW: only a field with a quantised
-// integer representation prints through this, so in an integer build with a narrow field set
-// nothing calls it, and a plain static would be an unused-function error.
 static inline int fmt_scaled(char *buf, size_t sz, int32_t val, int32_t divisor, const char *unit) {
     const uint32_t a = (val < 0) ? -(uint32_t)val : (uint32_t)val;
     return snprintf(buf, sz, "%s%" PRIu32 ".%01" PRIu32 "%s%s", val < 0 ? "-" : "", a / (uint32_t)divisor, a % (uint32_t)divisor, unit[0] ? " " : "", unit);
@@ -574,14 +559,6 @@ static inline int fmt_scaled(char *buf, size_t sz, int32_t val, int32_t divisor,
 #endif
 
 #if !defined(IOTDATA_NO_JSON) && !defined(IOTDATA_NO_DECODE) && !defined(IOTDATA_NO_FLOATING)
-// cJSON prints doubles with %1.15g/%1.17g, so rounding the double isn't enough.
-// Format at the field's quantisation precision and insert as a raw JSON number.
-// INLINE SO IT MAY GO UNUSED. Its guard can only ask whether JSON, decoding and floating point
-// are in the build; whether anything CALLS it depends on which fields are enabled, and under
-// IOTDATA_ENABLE_SELECTIVE twenty of the twenty-eight single-field builds call it never. A
-// plain static would be an unused-function error in each of those. The honest alternative is a
-// guard naming every field whose json_set uses it, which would couple this file to the field
-// set and need editing on every migration; C99 lets an unused static inline pass instead.
 static inline void json_add_number_fixed(cJSON *obj, const char *name, double v, int decimals) {
     char buf[32];
     snprintf(buf, sizeof(buf), "%.*f", decimals, v);
@@ -634,21 +611,15 @@ static iotdata_status_t _iotdata_decode_wind_to(iotdata_decoder_t *dec, iotdata_
  * ========================================================================= */
 
 static inline int _iotdata_field_count(int num_pres_bytes) {
-    if (num_pres_bytes <= 0)
-        return 0;
-    return IOTDATA_PRES0_DATA_FIELDS + IOTDATA_PRESN_DATA_FIELDS * (num_pres_bytes - 1);
+    return num_pres_bytes > 0 ? IOTDATA_PRES0_DATA_FIELDS + IOTDATA_PRESN_DATA_FIELDS * (num_pres_bytes - 1) : 0;
 }
 
 static inline int _iotdata_field_pres_byte(int field_idx) {
-    if (field_idx < IOTDATA_PRES0_DATA_FIELDS)
-        return 0;
-    return 1 + (field_idx - IOTDATA_PRES0_DATA_FIELDS) / IOTDATA_PRESN_DATA_FIELDS;
+    return field_idx >= IOTDATA_PRES0_DATA_FIELDS ? 1 + (field_idx - IOTDATA_PRES0_DATA_FIELDS) / IOTDATA_PRESN_DATA_FIELDS : 0;
 }
 
 static inline int _iotdata_field_pres_bit(int field_idx) {
-    if (field_idx < IOTDATA_PRES0_DATA_FIELDS)
-        return 5 - field_idx;                                                       /* pres0: bits 5..0 */
-    return 6 - (field_idx - IOTDATA_PRES0_DATA_FIELDS) % IOTDATA_PRESN_DATA_FIELDS; /* presN: bits 6..0 */
+    return field_idx >= IOTDATA_PRES0_DATA_FIELDS ? 6 - (field_idx - IOTDATA_PRES0_DATA_FIELDS) % IOTDATA_PRESN_DATA_FIELDS : 5 - field_idx;
 }
 
 #define _IOTDATA_ERR_HDR \
@@ -955,13 +926,6 @@ iotdata_status_t iotdata_decode_wind_to_slot(iotdata_decoder_t *dec, int slot) {
     case IOTDATA_ERR_BUF_OVERFLOW: \
         return "Buffer overflow during packing"; \
     case IOTDATA_ERR_BUF_TOO_SMALL: \
-        /* BOTH DIRECTIONS, DELIBERATELY (I.5). One code is raised by two different shortfalls: a \
-           buffer under the minimum a packet can possibly need (the header plus a byte), and a \
-           buffer that simply ran out while this packet's content was written -- the second is the \
-           common one, and it is an OVER-a-maximum case the old wording ("too small for minimum \
-           packet") described as its opposite. The code was right and only the words misled, so this \
-           is a rewording rather than a second code: a reader of either case needs the same thing \
-           done about it, which is a bigger buffer or a smaller packet. */ \
         return "Buffer cannot hold the packet (under the minimum, or out of room for its content)";
 #elif !defined(IOTDATA_NO_DUMP)
 #define _IOTDATA_ERR_ENCODE \
@@ -980,7 +944,6 @@ iotdata_status_t iotdata_decode_wind_to_slot(iotdata_decoder_t *dec, int slot) {
 #if !defined(IOTDATA_NO_DECODE)
 
 #if !defined(IOTDATA_OPERATE_ORDERED)
-/* Only the deferred mode unpacks into the decoder; ORDERED leaves the bits on the wire. */
 static bool _iotdata_decode_unpack_field(const uint8_t *buf, size_t bb, size_t *bp, iotdata_decoder_t *out, iotdata_field_type_t type) {
     const iotdata_field_ops_t *ops = (type >= 0 && type < IOTDATA_FIELD_COUNT) ? _iotdata_field_ops[type] : NULL;
     if (ops && ops->unpack)

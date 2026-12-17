@@ -10,9 +10,6 @@
  * the same reason and under the same rule -- the generated file keeps the SHAPES, so a change to
  * the template still reaches them, and only the bodies live out here.
  *
- * iotdata_fields_tlv.h is NOT one of these. TLV is not a field at all: no identifier, no presence
- * slot, no enum member, no registry row, and nothing of it is generated.
- *
  * WHAT IS LEFT HERE is a compression library that happens to be used by a field: run-length
  * encoding, and heatshrink LZSS with an eight-bit window and a four-bit lookahead. Seven
  * functions and one table of geometries. They take no encoder, no decoder and no field -- just
@@ -21,9 +18,6 @@
  *
  * Their prototypes are declared from the specification, so they sit beside the field that needs
  * them: see the decl_encode block in specifiers/iotdata-fields-image.xml.
- *
- * ONE PHASE, not two: there are no types here any more, so nothing needs to be visible to
- * iotdata.h. The guard is the ordinary kind.
  */
 
 #if !defined(IOTDATA_FIELDS_IMPL_IMAGE_IMPLEMENTATION_DONE)

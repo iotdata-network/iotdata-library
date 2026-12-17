@@ -246,26 +246,13 @@ static inline bool iotdata_mesh_unpack_ack(const uint8_t *buf, int len, iotdata_
 
 #define IOTDATA_MESH_DIAG_SURVEY_RSSI_OFF 160 /* dBm + 160, so -159..-1 lands in 1..159 */
 
-/* THREE STATES, NOT ONE NUMBER. A receiver can give a reading, say it has none, or give one that
-   ran off the top of its scale -- and a survey that renders the last two AS numbers invents
-   measurements. Both ends of the byte are free to say so: no LoRa receiver reads -160 dBm and none
-   reads +95, so neither sentinel can collide with a real value.
-   In dBm space the convention is the RADIO DRIVER'S OWN (<= 0 is a reading, 0 means saturated, a
-   positive value is not a dBm at all), so a caller hands the driver's value straight in and has
-   nothing to translate -- which is exactly where it was got wrong. */
 #define IOTDATA_MESH_DIAG_RSSI_WIRE_NONE  0x00u
 #define IOTDATA_MESH_DIAG_RSSI_WIRE_SAT   0xFFu
 #define IOTDATA_MESH_DIAG_RSSI_NONE       1 /* positive: not a dBm value -- no reading available */
 #define IOTDATA_MESH_DIAG_RSSI_SAT        0 /* at least this strong; the reading wrapped */
 
-/* Not every radio reports SNR -- a UART LoRa module typically appends RSSI and nothing else. The
-   field is still carried, because the radios that DO report it give the better reading at the
-   edge; a receiver that cannot must say so rather than send a plausible-looking 0 dB. */
 #define IOTDATA_MESH_DIAG_SNR_NONE        (-128)
 
-/* 1 dBm steps across the whole range a LoRa receiver can report, unlike the 4-bit routing
-   quantisation above which floors at -120 dBm. Real readings are clamped INSIDE the sentinels, so
-   an extreme measurement can never be mistaken for an absent one. */
 static inline uint8_t iotdata_mesh_rssi_dbm_encode(int rssi_dbm) {
     if (rssi_dbm > 0)
         return IOTDATA_MESH_DIAG_RSSI_WIRE_NONE;
@@ -283,7 +270,6 @@ static inline int iotdata_mesh_rssi_dbm_decode(uint8_t e) {
     return (int)e - IOTDATA_MESH_DIAG_SURVEY_RSSI_OFF;
 }
 
-/* The only test a consumer should apply before treating it as a number. */
 static inline bool iotdata_mesh_rssi_is_reading(int rssi_dbm) {
     return rssi_dbm < 0;
 }
@@ -329,15 +315,11 @@ typedef struct {
     uint16_t gateway_id;
 } iotdata_mesh_neighbour_report_t;
 
-/* Pack a full report from `count` entries. Returns the frame length. Clamps count to what fits. */
 static inline int iotdata_mesh_pack_neighbour_report(uint8_t *buf, int len, uint16_t sender_station, uint16_t sender_seq, uint16_t parent_id, uint8_t my_cost, uint16_t gateway_id, const iotdata_mesh_nbr_entry_t *entries, int count) {
     if (count < 0)
         count = 0;
     if (count > IOTDATA_MESH_NBR_MAX)
         count = IOTDATA_MESH_NBR_MAX;
-    /* Clamp to what the FRAME holds, not just to the field width. A relay in a dense spot has more
-       neighbours than 255 bytes can carry, and a report listing most of them beats no report at
-       all -- which is what returning 0 here used to mean. */
     const int room = (len - IOTDATA_MESH_NBR_HDR_SIZE) / IOTDATA_MESH_NBR_ENTRY_SIZE;
     if (room <= 0)
         return 0;
@@ -373,7 +355,6 @@ static inline bool iotdata_mesh_unpack_neighbour_report(const uint8_t *buf, int 
     return true;
 }
 
-/* Read the index-th neighbour entry (0-based). False if it runs past the frame. */
 static inline bool iotdata_mesh_neighbour_report_entry(const uint8_t *buf, int len, int index, iotdata_mesh_nbr_entry_t *e) {
     const int off = IOTDATA_MESH_NBR_HDR_SIZE + index * IOTDATA_MESH_NBR_ENTRY_SIZE;
     if (index < 0 || off + IOTDATA_MESH_NBR_ENTRY_SIZE > len)
@@ -596,7 +577,6 @@ static inline int iotdata_mesh_pack_diag_survey_request(uint8_t *buf, int len, u
     return need;
 }
 
-/* count comes out of the LENGTH. A body that is not a whole number of stations is refused. */
 static inline bool iotdata_mesh_unpack_diag_survey_request(const uint8_t *buf, int len, iotdata_mesh_diag_survey_request_t *r) {
     if (len < IOTDATA_MESH_DIAG_SURVEY_REQ_SIZE)
         return false;
@@ -654,9 +634,6 @@ static inline int iotdata_mesh_pack_diag_survey_response(uint8_t *buf, int len, 
     return need;
 }
 
-/* Walks the body one record at a time, skipping extensions. Start with *off at
-   IOTDATA_MESH_DIAG_SURVEY_RSP_SIZE; returns false at the end, or on a tail that is not a whole
-   record -- which is the structural check the absent count would never have given. */
 static inline bool iotdata_mesh_diag_survey_entry_next(const uint8_t *buf, int len, int *off, iotdata_mesh_diag_survey_entry_t *e) {
     while (*off + IOTDATA_MESH_DIAG_SURVEY_RSP_ENTRY <= len) {
         const int at = *off;
@@ -677,7 +654,6 @@ static inline bool iotdata_mesh_diag_survey_entry_next(const uint8_t *buf, int l
     return false;
 }
 
-/* The observer's position, if it gave one. At most one: there is one observer. */
 static inline bool iotdata_mesh_diag_survey_position(const uint8_t *buf, int len, iotdata_mesh_diag_position_t *p) {
     for (int at = IOTDATA_MESH_DIAG_SURVEY_RSP_SIZE; at + IOTDATA_MESH_DIAG_SURVEY_RSP_ENTRY <= len;) {
         const uint16_t station = (uint16_t)(((uint16_t)buf[at] << 8) | buf[at + 1]);
@@ -695,7 +671,6 @@ static inline bool iotdata_mesh_diag_survey_position(const uint8_t *buf, int len
     return false;
 }
 
-/* How many observations the body holds. For logging and for tests; a consumer should walk. */
 static inline int iotdata_mesh_diag_survey_entry_count(const uint8_t *buf, int len) {
     int n = 0, off = IOTDATA_MESH_DIAG_SURVEY_RSP_SIZE;
     iotdata_mesh_diag_survey_entry_t e;
@@ -704,7 +679,6 @@ static inline int iotdata_mesh_diag_survey_entry_count(const uint8_t *buf, int l
     return n;
 }
 
-/* True when the body is a whole number of records with nothing left over. */
 static inline bool iotdata_mesh_diag_survey_response_ok(const uint8_t *buf, int len) {
     if (len < IOTDATA_MESH_DIAG_SURVEY_RSP_SIZE)
         return false;

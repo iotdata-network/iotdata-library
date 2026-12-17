@@ -14,13 +14,6 @@
  * way out of typed telemetry rather than a kind of it. Keeping it in
  * iotdata_fields.[ch] meant seven hundred lines of hand-written code sitting in
  * a template whose whole purpose is to hold only what is generated.
- *
- * TWO PHASES, ONE FILE. The types have to be visible to iotdata.h, because the
- * encoder and decoder structs carry TLV storage; the functions cannot be, because
- * they call bits_write, bits_read, bprintf, dump_add and CHECK_CTX_ACTIVE, which
- * iotdata.c defines further down. So this header is included twice: once for the
- * declarations, and once with IOTDATA_FIELDS_TLV_IMPLEMENTATION defined for the bodies,
- * at the point where those primitives exist.
  */
 
 #if !defined(IOTDATA_FIELDS_TLV_H_DECLARATIONS)
@@ -102,21 +95,8 @@ static inline bool iotdata_issixbit(const char c) {
 #else
 #define IOTDATA_TLV_DECODE_TO_JSON_SCRATCH
 #endif
-/* TLV TAKES THE TOP BIT OF THE PRESENCE MASK, which is why this number is not 31 any more.
-   The dense field ordinals grow upward from 0 and TLV sits at the top, out of their way; 31 was
-   the top of a uint32_t mask, and splitting the three bundled fields took the library past 32
-   fields, so iotdata_field_t became 64 bits and this had to follow it. It did not, for one
-   build: IMAGE's ordinal landed on 31, IOTDATA_FIELD_VALID() then called IMAGE reserved, and
-   every attempt to encode an image answered "no slot in this variant". The static assert beside
-   IOTDATA_FIELD_COUNT in iotdata.h now refuses that collision rather than leaving it to be
-   found. */
 #define IOTDATA_FIELD_TLV_RESERVED_ID 63
 #define IOTDATA_FIELDS_DEF_TLV(F)     F(TLV, IOTDATA_FIELD_TLV_RESERVED_ID)
-/* IOTDATA_ERR_TLV_LEN_HIGH is raised against IOTDATA_TLV_VALUE_MAX -- what a packet can carry,
-   not what the eight-bit length field can hold. See the comment at iotdata_encode_tlv.
-   Three codes that sat here raising nothing have been removed (UNMATCHED, KV_MISMATCH and
-   VALUE_HIGH): they described validation of the KV payloads that was never written, and an error
-   a caller can switch on and never receive is worse than no error at all. */
 #define IOTDATA_FIELDS_ERR_IDENTS_TLV(S) \
     S(IOTDATA_ERR_TLV_TYPE_HIGH) \
     S(IOTDATA_ERR_TLV_DATA_NULL) \
@@ -148,20 +128,14 @@ static inline bool iotdata_issixbit(const char c) {
 #endif
 
 /* ---------------------------------------------------------------------------
- * TLV key-value payloads (KV) -- OFFERED encodings, not what a TLV MEANS
+ * TLV key-value payloads (KV)
  *
- * THE BASE PROTOCOL PUTS NO STRUCTURE INSIDE A TLV. Its two formats say only how the bytes are
- * packed on the wire:
+ * There is no standardised structure within a TLV, but some normative conventions are available and
+ * recommended for both formatting, and structure:
  *
- *   FMT_RAW     opaque binary. Whatever the type's owner puts there.
+ *   FMT_RAW     opaque binary, whatever the type's owner puts there.
+ *
  *   FMT_STRING  6-bit packed characters, alphabet [A-Za-z0-9 ].
- *
- * The TLV mechanism is available to any implementation to carry anything at all, and nothing here
- * requires a payload to be key-value shaped.
- *
- * What follows are two OFFERED conventions for structuring those bytes -- available to anyone,
- * used by no one automatically. The NODE protocol (iotdata_node.h) standardises on them, which is
- * a decision of that layer and not of this one:
  *
  *   kvr, inside FMT_RAW      [K u8][L u8][V ...L bytes] repeated. K is a byte; V is opaque bytes
  *                            whose width and meaning belong to the key. The length makes every
@@ -179,7 +153,6 @@ static inline bool iotdata_issixbit(const char c) {
  * PROPRIETARY, free for a vendor or application. Type space: 0x00..0x1F = SYSTEM (assigned in
  * iotdata_node.h), 0x20..0x3F free.
  *
- * This file deliberately knows nothing about WHICH types or keys exist, only how a pair is framed.
  * -------------------------------------------------------------------------*/
 
 #define IOTDATA_TLV_TYPE_PROPRIETARY 0x20
@@ -197,9 +170,6 @@ static inline bool iotdata_tlv_key_is_system(const uint8_t key) {
 
 /* --- kvr: build ---------------------------------------------------------- */
 
-/* How deep a kvr may nest while being built. TWO is the shape the node protocol uses -- an outer
-   record whose value is itself a kvr -- and the third would be a design worth arguing about rather
-   than a limit worth raising. */
 #ifndef IOTDATA_KVR_NEST_MAX
 #define IOTDATA_KVR_NEST_MAX 2
 #endif
@@ -299,8 +269,6 @@ static inline bool iotdata_kvr_close(iotdata_kvr_t *const kv) {
         return false;
     }
     const size_t start = kv->at[--kv->nest], inner = kv->len - start;
-    /* CHECKED BEFORE THE BYTE IS WRITTEN, so a refused close leaves no plausible-looking length
-       behind for a reader to walk into. */
     if (kv->overflow || inner > 255u) {
         kv->overflow = true;
         return false;
@@ -309,9 +277,6 @@ static inline bool iotdata_kvr_close(iotdata_kvr_t *const kv) {
     return true;
 }
 
-/* Did every open get its close? Worth asking once before a built kvr is handed anywhere, because an
-   unclosed record carries a length of zero and reads as an empty one -- true of the bytes, and a lie
-   about what the caller meant. */
 static inline bool iotdata_kvr_balanced(const iotdata_kvr_t *const kv) {
     return kv->nest == 0u;
 }
@@ -399,8 +364,6 @@ static inline bool iotdata_kvs_add(iotdata_kvs_t *const kv, const char *const na
     return true;
 }
 
-/* Iterate "name value" pairs in a kvs payload. `name`/`value` point into `str` and are NOT
-   NUL-terminated -- use the paired lengths. Returns false at the end or on an odd trailing token. */
 static inline bool iotdata_kvs_next(const char *const str, size_t *const cursor, const char **name, size_t *const name_len, const char **value, size_t *const value_len) {
     if (!str || !cursor)
         return false;
@@ -451,18 +414,6 @@ iotdata_status_t iotdata_encode_tlv(iotdata_encoder_t *const enc, const uint8_t 
        -- and the packer never dereferences data when length is 0, so NULL is allowed there */
     if (!data && length > 0)
         return IOTDATA_ERR_TLV_DATA_NULL;
-    /* THE BOUND THAT BINDS IS THE FRAME'S, NOT THE LENGTH FIELD'S. A length of 255 fits the
-       eight-bit field, so comparing against IOTDATA_TLV_LENGTH_MAX can never fail -- which is
-       why this check read as unreachable and was left out. What a packet can actually carry is
-       IOTDATA_TLV_VALUE_MAX: the compiled maximum packet size less the header, the presence
-       bytes and this TLV's own framing. That came to 246, and the whole system already sizes
-       its buffers by it -- the node variant TLV, the runtime key-value buffer, the control
-       payload, the TSA encoder -- while the library itself never checked. A caller handing over
-       247 was accepted here and failed later as a buffer error naming nothing.
-       It is deliberately a STATIC bound rather than the space actually left: it depends only on
-       the TLV and the build, so the same call answers the same way wherever it appears in a
-       sequence. Whether a particular packet fits a particular buffer is a different question,
-       answered at encode_end, and answered there as BUF_TOO_SMALL. */
     if (length > IOTDATA_TLV_VALUE_MAX)
         return IOTDATA_ERR_TLV_LEN_HIGH;
 #endif
@@ -659,9 +610,7 @@ static void print_tlv(const iotdata_decoder_t *const dec, iotdata_buf_t *const b
 
 /* TLV wrappers matching generic field-op signatures (close as practical) so
  * that the generic encode/decode/dump/print/json paths in iotdata.c stay
- * field-agnostic. When IOTDATA_ENABLE_TLV is unset the #else branch below
- * provides empty stubs with the same signatures, so call sites compile
- * unconditionally. */
+ * field-agnostic. */
 
 #if !defined(IOTDATA_NO_ENCODE)
 static void iotdata_encode_tlv_begin(iotdata_encoder_t *const enc) {
