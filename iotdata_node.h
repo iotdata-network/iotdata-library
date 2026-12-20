@@ -3431,6 +3431,7 @@ static inline uint32_t iotdata_content_chunks_for(const uint32_t size) {
 #define IOTDATA_CONTENT_RANGE_SIZE     3u  /* start:u16, count:u8 -- a range AND a run descriptor */
 #define IOTDATA_CONTENT_RANGES_SIZE    5u  /* the smallest legal RANGES value: header + the maxframes byte */
 #define IOTDATA_CONTENT_CHUNKS_SIZE    4u  /* the smallest legal CHUNKS value: the header alone */
+#define IOTDATA_CONTENT_CHECK_SIZE     2u  /* a CRC-16, at the end of every CHUNKS value that carries data */
 #define IOTDATA_CONTENT_MAXFRAMES_MAX  15u /* four bits, and 0 means 1 -- see below */
 #define IOTDATA_CONTENT_RUN_CHUNKS_MAX 255u
 
@@ -3507,7 +3508,24 @@ static inline bool iotdata_content_ranges_get(const uint8_t *const val, const si
     return false;
 }
 
-/* ---- CHUNKS, which is BUILT A RUN AT A TIME because that is how a responder reads a store ---- */
+/* ---- CHUNKS, which is BUILT A RUN AT A TIME because that is how a responder reads a store ----
+ *
+ * AND CLOSED WITH A CHECK OF ITS OWN (I.59), over everything in front of it. The radio's check is no use to us: an E22 makes
+ * it, tests it and throws it away, and puts a wrong byte in afterwards, about once in 500 content frames. A frame of data
+ * is one of a hundred that make an object, so without this the first to notice is the sum over all of them.
+ *
+ * CRC-16/ARC, and a CRC because of what it promises: every burst of up to sixteen bits is found, and one wrong byte
+ * is a burst of at most eight. It is there for that, so there is no size of object at which it wears thin. Not the
+ * polynomial the radio uses, for the reason NOTES_CONTENT §7 gives. Its published check value is 0xBB3D. */
+static inline uint16_t iotdata_content_check(const uint8_t *const buf, const size_t len) {
+    uint16_t crc = 0u;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= buf[i];
+        for (int bit = 0; bit < 8; bit++)
+            crc = (uint16_t)((crc & 1u) ? (crc >> 1) ^ 0xA001u : crc >> 1);
+    }
+    return crc;
+}
 
 /* Start a CHUNKS value: the header, and nothing else. Returns 4, or 0. */
 static inline size_t iotdata_content_chunks_begin(uint8_t *const buf, const size_t size, const uint8_t tag, const uint32_t id) {
@@ -3517,12 +3535,12 @@ static inline size_t iotdata_content_chunks_begin(uint8_t *const buf, const size
 /* How many chunks fit in a NEW run occupying `room` bytes -- what a responder asks before it reads
    anything out of its store, since the answer bounds the read. The descriptor is charged for,
    which is why this is not simply room / 32: a run of nothing is not a run (§5's frame table --
-   one run of 7 is 238 of 240, two runs of 6 is 202, and an eighth chunk is unreachable either
-   way). Capped at 255 because `count` is a u8. */
+   one run of 7 is 240 of 240, two runs of 6 is 211, and an eighth chunk is unreachable either
+   way), and so is the check that closes the value. Capped at 255 because `count` is a u8. */
 static inline uint8_t iotdata_content_chunks_capacity(const size_t room) {
-    if (room <= (size_t)IOTDATA_CONTENT_RANGE_SIZE)
+    if (room <= (size_t)IOTDATA_CONTENT_RANGE_SIZE + (size_t)IOTDATA_CONTENT_CHECK_SIZE)
         return 0u;
-    const size_t n = (room - (size_t)IOTDATA_CONTENT_RANGE_SIZE) / (size_t)IOTDATA_CONTENT_CHUNK_BYTES;
+    const size_t n = (room - (size_t)IOTDATA_CONTENT_RANGE_SIZE - (size_t)IOTDATA_CONTENT_CHECK_SIZE) / (size_t)IOTDATA_CONTENT_CHUNK_BYTES;
     return (n > (size_t)IOTDATA_CONTENT_RUN_CHUNKS_MAX) ? (uint8_t)IOTDATA_CONTENT_RUN_CHUNKS_MAX : (uint8_t)n;
 }
 
@@ -3545,6 +3563,15 @@ static inline size_t iotdata_content_chunks_run_put(uint8_t *const buf, const si
     if (dlen < span)
         memset(&buf[at + (size_t)IOTDATA_CONTENT_RANGE_SIZE + dlen], 0, span - dlen);
     return need;
+}
+
+/* Close a value that carries data: `at` is its length so far. Returns the 2 bytes it wrote, or 0 -- there was no room, or there
+   is nothing in it to check. A header with no runs stays the four bytes it is. */
+static inline size_t iotdata_content_chunks_end(uint8_t *const buf, const size_t size, const size_t at) {
+    if (buf == NULL || at <= (size_t)IOTDATA_CONTENT_CHUNKS_SIZE || at + (size_t)IOTDATA_CONTENT_CHECK_SIZE > size)
+        return 0;
+    iotdata_node_entry_put_u16(buf, at, iotdata_content_check(buf, at));
+    return (size_t)IOTDATA_CONTENT_CHECK_SIZE;
 }
 
 /* Walk a CHUNKS value. `*cursor` is the caller's and starts at 0, which cannot collide with a real
@@ -3575,16 +3602,19 @@ static inline bool iotdata_content_chunks_next(const uint8_t *const val, const s
     return true;
 }
 
-/* Does this CHUNKS value end exactly on a run boundary? A receiver asks BEFORE it writes a byte
-   (see above). A value of just the header is VALID and carries nothing -- that is a responder
-   saying it served none of what was asked, which §5 explicitly allows it to do. */
+/* Does this CHUNKS value end exactly on a run boundary, with a check behind it that agrees? A receiver asks BEFORE it
+   writes a byte (see above). A value of just the header is VALID and carries nothing -- that is a responder
+   saying it served none of what was asked, which §5 explicitly allows it to do. (The walk needs no telling that the
+   check is there: two bytes are less than a descriptor, so it ends by itself.) */
 static inline bool iotdata_content_chunks_valid(const uint8_t *const val, const size_t vlen) {
     if (val == NULL || vlen < (size_t)IOTDATA_CONTENT_CHUNKS_SIZE)
         return false;
     size_t cursor = 0u, last = (size_t)IOTDATA_CONTENT_CHUNKS_SIZE;
     while (iotdata_content_chunks_next(val, vlen, &cursor, NULL, NULL, NULL))
         last = cursor;
-    return last == vlen;
+    if (last == (size_t)IOTDATA_CONTENT_CHUNKS_SIZE)
+        return last == vlen;
+    return last + (size_t)IOTDATA_CONTENT_CHECK_SIZE == vlen && iotdata_node_entry_get_u16(val, last) == iotdata_content_check(val, last);
 }
 
 /* How many runs, and how many chunks in total, a CHUNKS value carries -- by walking, because there
