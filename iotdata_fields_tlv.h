@@ -181,6 +181,13 @@ typedef struct {
     bool overflow;                   /* sticky: a single check after the last add is enough     */
     uint8_t nest;                    /* open() without a close() yet                            */
     size_t at[IOTDATA_KVR_NEST_MAX]; /* where each open record's VALUE starts                   */
+    /* and only for a list that takes several buffers, see iotdata_kvr_init_from():             */
+    bool part;        /* this is one                                                            */
+    bool full;        /* a record did not fit: it and all behind it are for the next buffer     */
+    bool left;        /* the record that is open is one of those that are not written           */
+    uint16_t first;   /* how many records went before this buffer                               */
+    uint16_t taken;   /* how many are in it                                                     */
+    uint16_t offered; /* how many there were to write: at the end, the length of the whole list */
 } iotdata_kvr_t;
 
 static inline void iotdata_kvr_init(iotdata_kvr_t *const kv, uint8_t *const buf, const size_t size) {
@@ -189,8 +196,60 @@ static inline void iotdata_kvr_init(iotdata_kvr_t *const kv, uint8_t *const buf,
     kv->len = 0;
     kv->overflow = !(buf);
     kv->nest = 0;
+    kv->part = kv->full = kv->left = false;
+    kv->first = kv->taken = kv->offered = 0;
 }
+
+/* --- kvr: a list longer than one buffer ----------------------------------------------------------
+ *
+ * The builder writes down ALL its records, every time and in the same order, and need not know that
+ * there are several buffers: the records before `first` are counted and left out, as many as fit are
+ * written, each of them whole, and from the first that does not fit on they are only counted again.
+ *
+ *     uint16_t first = 0;
+ *     do {
+ *         iotdata_kvr_init_from(&kv, buf, size, first);
+ *         build(&kv);                                    the builder of any other kvr
+ *         send(buf, kv.len, first, kv.offered);          which records these are, and of how many
+ *         first = (uint16_t)(first + kv.taken);
+ *     } while (kv.full && kv.taken > 0);
+ *
+ * A RECORD THAT IS NOT WRITTEN IS NOT AN OVERFLOW, and add() says true to it. `full` is what says that
+ * there is more; `full` with nothing `taken` says that the next record fits no buffer of this size.
+ * ------------------------------------------------------------------------------------------------- */
+
+static inline void iotdata_kvr_init_from(iotdata_kvr_t *const kv, uint8_t *const buf, const size_t size, const uint16_t first) {
+    iotdata_kvr_init(kv, buf, size);
+    kv->part = true;
+    kv->first = first;
+}
+
+/* Whether what comes next, `need` bytes of it, is to be written. Counts the records, but not those inside an open
+   one: they are part of it, and where they do not fit all of it goes to the next buffer. */
+static inline bool _iotdata_kvr_is_due(iotdata_kvr_t *const kv, const size_t need) {
+    const bool room = kv->len + need <= kv->size;
+    if (kv->nest > 0u) {
+        if (!kv->left && !room) {
+            kv->len = kv->at[0] - 2u;
+            kv->taken--;
+            kv->full = kv->left = true;
+        }
+        return !kv->left;
+    }
+    const bool due = kv->offered >= kv->first && !kv->full;
+    kv->offered++;
+    if (!due)
+        return false;
+    if (room)
+        kv->taken++;
+    else
+        kv->full = true;
+    return room;
+}
+
 static inline bool iotdata_kvr_add(iotdata_kvr_t *const kv, const uint8_t key, const void *const val, const uint8_t vlen) {
+    if (kv->part && !kv->overflow && !_iotdata_kvr_is_due(kv, 2u + (size_t)vlen))
+        return true;
     if (kv->overflow || kv->len + 2u + (size_t)vlen > kv->size) {
         kv->overflow = true;
         return false;
@@ -253,6 +312,11 @@ static inline bool iotdata_kvr_add_buf(iotdata_kvr_t *const kv, const uint8_t ke
  * ------------------------------------------------------------------------------------------------- */
 
 static inline bool iotdata_kvr_open(iotdata_kvr_t *const kv, const uint8_t key) {
+    if (kv->part && !kv->overflow && kv->nest < (uint8_t)IOTDATA_KVR_NEST_MAX && !_iotdata_kvr_is_due(kv, 2u)) {
+        kv->left = true; /* it, and whatever is added until it is closed */
+        kv->at[kv->nest++] = kv->len;
+        return true;
+    }
     if (kv->overflow || kv->nest >= (uint8_t)IOTDATA_KVR_NEST_MAX || kv->len + 2u > kv->size) {
         kv->overflow = true;
         return false;
@@ -268,7 +332,12 @@ static inline bool iotdata_kvr_close(iotdata_kvr_t *const kv) {
         kv->overflow = true; /* a close with no open: the caller's bookkeeping is wrong, say so */
         return false;
     }
-    const size_t start = kv->at[--kv->nest], inner = kv->len - start;
+    const size_t start = kv->at[--kv->nest];
+    if (kv->left) {
+        kv->left = kv->nest > 0u;
+        return !kv->overflow;
+    }
+    const size_t inner = kv->len - start;
     if (kv->overflow || inner > 255u) {
         kv->overflow = true;
         return false;

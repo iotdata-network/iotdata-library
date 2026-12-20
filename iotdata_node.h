@@ -344,17 +344,16 @@
  * command that matches no declared capability.
  *
  * The entries are 16 bits, [key:4][mask:12], so rule (a) applies twice over: keys 0..7 are system
- * and 8..15 the implementer's, and within each key bits 0..5 are system and 6..11 the
- * implementer's. The keys and bits themselves live in iotdata_node_version.h; two are worth
- * knowing about from here, because other parts of the protocol turn on them:
+ * and 8..15 the implementer's, and in every mask the top bit (0x800) says that the other eleven are
+ * the implementer's too. A category that outgrows its eleven bits repeats its key. The keys and bits
+ * themselves live in iotdata_node_version.h; one is worth knowing about from here, because other
+ * parts of the protocol turn on it:
  *
  *   FEATURES / MESH            this node runs a mesh, so its STATUS carries the 0x40..0x7F range
  *                              and its CONTROL accepts the MESH subject
- *   FEATURES / CONFIG_PERSIST  this node's APPLICATION configuration survives a power cycle.
- *                              Protocol configuration always does and needs no declaration; only
- *                              the device's own settings are in question, and a manager that sees
- *                              this absent knows to re-apply them after a restart (which it spots
- *                              from STATUS's `restarts` and `uptime`).
+ *
+ * PERSISTENCE IS NOT DECLARED (Matt, 2026-12-20). SETTINGS must survive a power cycle on every node,
+ * so there is nothing to say about it.
  *
  * Everything is built by iotdata_node_version.h, which owns the per-platform detection and the
  * encoding. An application should not assemble these itself.
@@ -429,28 +428,31 @@
  * Ids are POSITIONAL: index N is the field carried by presence slot N, and an unused slot in the
  * MIDDLE is IOTDATA_NODE_VARIANT_FIELD_NONE rather than skipped, because dropping it would shift
  * every slot after it. TRAILING empty slots ARE dropped -- nothing follows them to shift -- so a
- * slot beyond the value's length reads as NONE. LABELS are one per slot in the same order, and a
- * label that does not fit is dropped from the TAIL the same way, so a reader takes an absent one
- * as "not stated". They are DESCRIPTIVE and advisory: a decoder works from the ids alone, and
- * nothing may depend on a label being present, spelled a particular way, or unique.
+ * slot beyond the value's length reads as NONE. LABELS are one per stated slot in the same order,
+ * and a slot without one is the empty string. They are DESCRIPTIVE and advisory: a decoder works
+ * from the ids alone, and nothing may depend on a label being present, spelled a particular way,
+ * or unique.
  *
- * A LABELS VALUE IS THE ONE THAT CAN OVERFLOW A FRAME ON ITS OWN. A variant may stated up to
- * IOTDATA_MAX_DATA_FIELDS slots (27 here) and a value is at most IOTDATA_TLV_VALUE_MAX (246), so
- * 27 labels averaging more than eight characters do not fit and the tail is silently dropped. That
- * is the documented behaviour rather than a bug -- PARTIAL counts whole keys, and splitting one
- * key's value across frames is the fragmentation this design exists to avoid -- but it means
- * "ask for one variant's labels" can answer truthfully and incompletely, which a reader has no way
- * to distinguish from a variant whose later slots are unnamed. Worth a test, not a redesign.
+ * A LABELS VALUE IS THE ONE THAT CAN OVERFLOW A FRAME ON ITS OWN, so it is the one that may arrive
+ * in pieces (2026-12-20). A variant may state up to IOTDATA_MAX_DATA_FIELDS slots (27 here) and a
+ * value is at most IOTDATA_TLV_VALUE_MAX (246), so 27 labels averaging more than eight characters
+ * do not fit. The rest follows in the next frame UNDER THE SAME KEY, cut between two labels and
+ * never inside one, and PARTIAL counts each piece as a record of its own. So within one report,
+ * which is one PARTIAL id, a LABELS key that comes again ADDS its labels behind those it already
+ * gave, in the order of `index`; in another report it REPLACES them. A reader has them all when it
+ * has had every record, and can check that: there are as many labels as the IDS state slots. A list
+ * that fits a frame is never split. (Until then the tail was cut at the frame's edge without a
+ * word, which a reader could not tell from slots that have no name.)
  *
  * A node with no telemetry variants at all, a gateway or a relay, sends the TLV EMPTY rather than
  * omitting it: "I produce none" is an answer. And a node reports what it PRODUCES, not what its
  * compiled-in tables let it DECODE -- a gateway holds the maps of every node it reads.
  *
- * CHUNKING: a whole suite need not fit one packet, so a node emits as many keys as fit and conts
- * in the next. No fragmentation is needed, because each pair is self-contained: one either arrives
- * whole or arrives later, receiving one twice is harmless, and the receiver merges by the variant
- * in the key. What tells a receiver it has them ALL is PARTIAL, which is why there is no manifest
- * here.
+ * CHUNKING: a whole suite need not fit one packet, so a node emits as many keys as fit and
+ * continues in the next. Each pair is self-contained -- it arrives whole or it arrives later -- but
+ * for the labels that exceed a frame by themselves, as above, and the receiver merges by key. What
+ * tells it that it has them ALL, or has had one of them twice, is PARTIAL, which is why there is no
+ * manifest here.
  *
  * WHERE AN ID COMES FROM: iotdata_fields.h gives every field an IOTDATA_FIELD_ID_ of its own,
  * fixed and independent of what a build enabled, and iotdata_node_variant_field_id() below turns
@@ -1050,10 +1052,8 @@ static inline uint8_t iotdata_node_config_scope_from_name(const char *const s) {
  * "nothing dirty" and "too soon" as well. So the refusal has to be REPORTED, and this is the key
  * that does it.
  *
- * NOT the same question as VERSION's CONFIG_PERSIST capability, and the near-name is deliberate:
- * that one says "this node CAN retain its application config", which is what it IS. This says "its
- * retention is working", which is how it is DOING. Capability in VERSION, health in STATUS, as
- * everywhere else.
+ * VERSION says nothing about it: a node that cannot retain its SETTINGS is not a node of this
+ * protocol, so there is no capability to declare. This is how the retention is DOING.
  *
  * OVERSIZE is the one worth having: the blocks a node registered do not fit its compiled ceiling,
  * so it will never persist anything, and that is knowable at startup rather than after the first
@@ -1497,7 +1497,7 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *   [0]     u8   trigger   -- ONE IOTDATA_NODE_TRIGGER_*, not a mask (seven bytes in all)
  *   [1:2]   u16  period_m  -- MINUTES, for every subject, always; see THE UNITS OF A RULE below.
  *                             ON_PERIOD: the cadence. ON_CHANGE: the floor between two emissions.
- *                             AT_STARTUP: unused.
+ *                             AT_STARTUP, ON_UPDATE: unused.
  *   [3:4]   u16  scope     -- which PART of the subject this emission covers. The subject owns the
  *                             vocabulary AND, where it is a quantity at all, its unit: STATUS's
  *                             group bitmask, CONTENT's manifests-or-items, RECEIVE's window length
@@ -1538,11 +1538,14 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *
  * TOTAL is a COMPLETENESS MARKER, not a count. How many records are in one TLV is derivable, so a
  * count of them says nothing; what a reader cannot derive is whether it has them all. So the value
- * is the number of subject records in the WHOLE answer, however many TLVs or frames it takes, and
- * it is repeated in EVERY one of them -- a total carried only in the first fragment cannot report
- * the loss of the first fragment. That is lighter than PARTIAL and sufficient here because each
- * record names its own subject: a reader needs no cursor and no ordering, only a way to know when
+ * is the number of subject records in the WHOLE answer, however many TLVs or frames it takes. Each
+ * record names its own subject, so a reader needs no cursor and no ordering, only a way to know when
  * it is done.
+ *
+ * IT IS A RECORD LIKE ANY OTHER AND GOES OUT ONCE, in the first frame (2026-12-20; until then it was
+ * meant to be repeated in every one, since a total that only the first carries cannot report the loss
+ * of the first). An answer that takes several frames has PARTIAL in each of them, as the answer of any
+ * other type has, and PARTIAL's own total is there whichever of them is lost.
  *
  * SO IT COUNTS ROWS, AND NOT RECORDS (decided 2026-12-07, with the nested space). Counting
  * top-level RECORDS stops working the moment a class's rows are split to fit: how many records an
@@ -1646,15 +1649,16 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
 
 /* ONE TRIGGER PER RULE, so this is an ENUM and not a bitmask -- which is what makes a u8 enough.
    As a per-subject mask it had to be u16: under the system/proprietary rule a u8 yields exactly
-   four system bits and these four would have filled it on the day it shipped. As one-per-rule there
-   are 0x00..0x7F to grow into and 0x80 up for the implementer, which never fills. A subject that
-   reports at startup AND on a period is two rules, and says more that way, because the two can
-   carry different scopes. */
+   four system bits and the four this began with would have filled it on the day it shipped (the
+   fifth, ON_UPDATE, came on 2026-12-20). As one-per-rule there are 0x00..0x7F to grow into and 0x80
+   up for the implementer, which never fills. A subject that reports at startup AND on a period is
+   two rules, and says more that way, because the two can carry different scopes. */
 #define IOTDATA_NODE_TRIGGER_NONE                      0x00 /* no rule here. On the wire, a one-byte rule.      */
 #define IOTDATA_NODE_TRIGGER_AT_STARTUP                0x01 /* once, at boot; `period` unused                   */
 #define IOTDATA_NODE_TRIGGER_ON_PERIOD                 0x02 /* on a cadence; `period` says how often            */
 #define IOTDATA_NODE_TRIGGER_ON_CHANGE                 0x03 /* a value that was X is now Y; `period` is a floor */
 #define IOTDATA_NODE_TRIGGER_ON_EVENT                  0x04 /* something happened; `specific` says which        */
+#define IOTDATA_NODE_TRIGGER_ON_UPDATE                 0x05 /* once, after the software changed; `period` unused */
 #define IOTDATA_NODE_TRIGGER_PROPRIETARY               0x80 /* 0x80 and up is the implementer's                 */
 
 /* =======================================================================================
@@ -1687,6 +1691,14 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *                                                                  DIAGNOSTICS -- a record was
  *                                                                  written -- which needs the
  *                                                                  recorder able to notify.
+ *   ON_UPDATE    (unused)          the SCHEDULER, at the first     WORKS, since 2026-12-20. An
+ *                                  start with other software       update is any change of what
+ *                                  than the node last reported     runs: over the air, by cable,
+ *                                  for. Spread as AT_STARTUP is    or back to the one before. Not
+ *                                                                  a startup on every node: a
+ *                                                                  sensor's is its cold boot only.
+ *                                                                  A subject owed both, with the
+ *                                                                  same scope, is sent once.
  *   PROPRIETARY  the implementer's the implementer's               NOT SCHEDULED by this code: a
  *                                                                  trigger from a newer manager is
  *                                                                  not ours to interpret, so it is
@@ -1782,12 +1794,12 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *                                             own RECEIVE key and stays
  *                                             an announcement-time
  *                                             statement.
- *   VERSION      A KEY WINDOW:                -- none defined             at-startup
- *   0x01         [base:u8][mask:u8], so       (the notifier a change rule
- *                0x0008 is "just the          would need does not exist:
- *                serial" and 0 is all six.    an identity changes at an
- *                SINCE 2026-11-26, and the    OTA and nothing tells the
- *                row used to read "none       scheduler)
+ *   VERSION      A KEY WINDOW:                -- none defined             at-startup, on-update
+ *   0x01         [base:u8][mask:u8], so       (a change rule would have
+ *                0x0008 is "just the          nothing to say: an identity
+ *                serial" and 0 is all six.    changes at an update, and
+ *                SINCE 2026-11-26, and the    that has a trigger of its
+ *                row used to read "none       own, ON_UPDATE)
  *                defined (an identity has
  *                no parts)", which was
  *                wrong twice over: an
@@ -1940,6 +1952,8 @@ static inline const char *iotdata_node_trigger_str(const uint8_t trigger) {
         return "on-change";
     case IOTDATA_NODE_TRIGGER_ON_EVENT:
         return "on-event";
+    case IOTDATA_NODE_TRIGGER_ON_UPDATE:
+        return "on-update";
     default:
         return (trigger >= IOTDATA_NODE_TRIGGER_PROPRIETARY) ? "proprietary" : "unknown";
     }
@@ -1951,7 +1965,7 @@ static inline const char *iotdata_node_trigger_str(const uint8_t trigger) {
    Spelling is forgiving in exactly the way every other name in this tree is: case does not matter
    and '-' and '_' are the same character. */
 static inline uint8_t iotdata_node_trigger_from_str(const char *const want) {
-    for (uint8_t t = IOTDATA_NODE_TRIGGER_AT_STARTUP; want && t <= IOTDATA_NODE_TRIGGER_ON_EVENT; t++) {
+    for (uint8_t t = IOTDATA_NODE_TRIGGER_AT_STARTUP; want && t <= IOTDATA_NODE_TRIGGER_ON_UPDATE; t++) {
         const char *a = iotdata_node_trigger_str(t), *b = want;
         while (*a != '\0' && *b != '\0' && (((*a | 0x20) == (*b | 0x20)) || ((*a == '-' || *a == '_') && (*b == '-' || *b == '_'))))
             a++, b++;
@@ -3970,26 +3984,35 @@ static inline size_t iotdata_node_variant_encode_ids(const iotdata_variant_def_t
     return need;
 }
 
-/* Encode a LABELS value: one NUL-terminated name per stated slot, in slot order. A label that does
-   not fit is dropped from the TAIL rather than failing the value -- labels are advisory, and a
-   reader takes an absent one as "not stated". Returns the length, or 0 if not even the first fits.
+/* What the labels from `slot` on take, terminators and all: whether a list fits where it is to go. */
+static inline size_t iotdata_node_variant_labels_length(const iotdata_variant_def_t *const def, const size_t slot) {
+    const size_t slots = iotdata_node_variant_stated_slots(def);
+    size_t n = 0;
+    for (size_t i = slot; i < slots; i++)
+        n += (def->fields[i].label ? strlen(def->fields[i].label) : 0u) + 1u;
+    return n;
+}
+
+/* Encode a LABELS value, or the next piece of one: one NUL-terminated name per stated slot, in slot
+   order, from `*slot` on. As many as fit and each of them whole, and `*slot` is left at the first
+   that did not, which is iotdata_node_variant_stated_slots() once the list is complete. Returns the
+   length, or 0 if not even the next label fits.
 
    THIS IS THE ONE VALUE THAT CAN OVERFLOW A FRAME BY ITSELF (27 slots against a 246-byte value),
-   and the tail-drop is why that is survivable rather than fatal. It is also why a reader cannot
-   tell a truncated tail from genuinely unnamed slots; see the LABELS note in the key block above. */
-static inline size_t iotdata_node_variant_encode_labels(const iotdata_variant_def_t *const def, uint8_t *const buf, const size_t size) {
-    if (!def || !buf || size < 1u)
+   and `slot` is the caller's so that it cannot be overlooked: what is left is owed, in the next
+   frame and under the same key. See the LABELS note in the key block above. */
+static inline size_t iotdata_node_variant_encode_labels(const iotdata_variant_def_t *const def, size_t *const slot, uint8_t *const buf, const size_t size) {
+    if (!def || !slot || !buf)
         return 0;
-    size_t n = 0;
     const size_t cap = (size < 0xFFu) ? size : 0xFFu, slots = iotdata_node_variant_stated_slots(def);
-    for (size_t i = 0; i < slots; i++) {
-        const char *const f = def->fields[i].label ? def->fields[i].label : "";
-        const size_t l = strlen(f);
-        if (n + l + 1u > cap)
-            break; /* the tail is dropped, not the value */
+    size_t n = 0;
+    for (; *slot < slots; (*slot)++) {
+        const char *const f = def->fields[*slot].label ? def->fields[*slot].label : "";
+        const size_t l = strlen(f) + 1u;
+        if (n + l > cap)
+            break; /* the next piece starts here */
         memcpy(&buf[n], f, l);
         n += l;
-        buf[n++] = '\0';
     }
     return n;
 }
@@ -4025,9 +4048,9 @@ static inline uint16_t iotdata_node_variant_field_at(const uint8_t *const v, con
 }
 
 /* A name out of a LABELS or a NAME value: index i is the i'th string in it, so for LABELS that is
-   slot i and for NAME only index 0 exists. Returns NULL when that string was not stated, which
-   includes every index past a dropped tail. The result points into the value and is NUL-terminated
-   there.
+   slot i -- counted from the first slot of the piece, where the list came in pieces -- and for NAME
+   only index 0 exists. Returns NULL when that string is not in this value. The result points into
+   the value and is NUL-terminated there.
 
    INDEX 0 IS NOW THE FIRST SLOT AND NOT THE VARIANT'S OWN NAME, because the variant's name moved
    to a key of its own -- so the +1 every caller used to carry is gone. A caller that still skips

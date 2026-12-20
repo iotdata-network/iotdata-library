@@ -852,6 +852,96 @@ static void test_kv_raw_nested(void) {
     PASS();
 }
 
+/* A LIST LONGER THAN ITS BUFFER. The builder below writes every kind of record there is, among them records inside a record, and
+   knows nothing of buffers; what it leaves in them has to add up to what it writes when there is room for everything. */
+static bool kv_list(iotdata_kvr_t *const kv) {
+    bool ok = iotdata_kvr_add_u16(kv, 0x00, 0x0537);
+    ok &= iotdata_kvr_add_flag(kv, 0x01);
+    ok &= iotdata_kvr_open(kv, 0x42);
+    ok &= iotdata_kvr_add_u8(kv, 0x00, 1);
+    ok &= iotdata_kvr_open(kv, 0x43); /* and one inside that */
+    ok &= iotdata_kvr_add_str(kv, 0x05, "abc");
+    ok &= iotdata_kvr_close(kv);
+    ok &= iotdata_kvr_add_u32(kv, 0x06, 0xDEADBEEFu);
+    ok &= iotdata_kvr_close(kv);
+    ok &= iotdata_kvr_add_str(kv, 0x02, "weather station");
+    for (uint8_t i = 0; i < 12u; i++)
+        ok &= iotdata_kvr_add_i8(kv, (uint8_t)(0x10u + i), (int8_t)(-i));
+    ok &= iotdata_kvr_open(kv, 0x45); /* a narrower one of the same kind, which some part or other ends in the middle of */
+    ok &= iotdata_kvr_open(kv, 0x46);
+    ok &= iotdata_kvr_add_u16(kv, 0x07, 0x1234);
+    ok &= iotdata_kvr_add_u8(kv, 0x08, 9);
+    ok &= iotdata_kvr_close(kv);
+    ok &= iotdata_kvr_close(kv);
+    ok &= iotdata_kvr_open(kv, 0x44); /* an empty one */
+    ok &= iotdata_kvr_close(kv);
+    ok &= iotdata_kvr_add_flag(kv, 0x7F);
+    return ok; /* false is for what is wrong, and not for what is in another part */
+}
+
+static void test_kv_raw_in_parts(void) {
+    TEST("kvr: a list that takes several buffers");
+
+    uint8_t whole[128], buf[128], got[128];
+    iotdata_kvr_t kv;
+    iotdata_kvr_init(&kv, whole, sizeof(whole));
+    ASSERT_TRUE(kv_list(&kv), "a list is written");
+    const size_t len = kv.len;
+    ASSERT_TRUE(!kv.overflow && iotdata_kvr_balanced(&kv) && kv.offered == 0 && !kv.full, "in one buffer it is a kvr like any other, and nothing is counted");
+    size_t cur = 0, widest = 0;
+    unsigned records = 0;
+    for (size_t was = 0; iotdata_kvr_next(whole, len, &cur, NULL, NULL, NULL); was = cur, records++)
+        widest = (cur - was > widest) ? cur - was : widest;
+    ASSERT_TRUE(records == 19u && widest == 18u, "nineteen records: what is inside one is not one of them, and the first of those is the widest");
+
+    for (size_t size = widest; size <= len + 4u; size++) {
+        size_t at = 0;
+        unsigned parts = 0;
+        uint16_t first = 0;
+        do {
+            memset(buf, 0xA5, sizeof(buf));
+            iotdata_kvr_init_from(&kv, buf, size, first);
+            ASSERT_TRUE(kv_list(&kv), "and no call that writes it is told that it failed");
+            ASSERT_TRUE(!kv.overflow && iotdata_kvr_balanced(&kv) && kv.len <= size && buf[size] == 0xA5, "a part that does not hold everything is not an error, and it stays in its buffer");
+            ASSERT_EQ(kv.offered, records, "every part knows how many there are in all");
+            ASSERT_TRUE(kv.taken > 0 && at + kv.len <= sizeof(got), "every part has something in it");
+            memcpy(&got[at], buf, kv.len);
+            at += kv.len;
+            first = (uint16_t)(first + kv.taken);
+            parts++;
+            /* as many as fit: the next record of the list would have gone over */
+            cur = at;
+            ASSERT_TRUE(kv.full == iotdata_kvr_next(whole, len, &cur, NULL, NULL, NULL) && (!kv.full || kv.len + (cur - at) > size), "and as many records as fit");
+        } while (kv.full);
+        ASSERT_TRUE(first == records && at == len && memcmp(got, whole, len) == 0, "together they are the list, byte for byte");
+        ASSERT_TRUE((parts == 1) == (size >= len), "in one part exactly where one is enough");
+    }
+
+    /* A RECORD THAT FITS NO BUFFER OF THIS SIZE is seen by the part with nothing in it, at that record and not before */
+    uint16_t first = 0;
+    do {
+        iotdata_kvr_init_from(&kv, buf, widest - 1u, first);
+        (void)kv_list(&kv);
+        first = (uint16_t)(first + kv.taken);
+    } while (kv.full && kv.taken > 0);
+    ASSERT_TRUE(first == 2 && kv.full && kv.taken == 0 && kv.len == 0 && !kv.overflow && kv.offered == records, "two records go, and the third never will");
+
+    iotdata_kvr_init_from(&kv, buf, sizeof(buf), (uint16_t)records);
+    (void)kv_list(&kv);
+    ASSERT_TRUE(!kv.full && kv.taken == 0 && kv.len == 0, "past the end there is nothing, and that is not a lack of room");
+    iotdata_kvr_init_from(&kv, NULL, 0, 0);
+    ASSERT_TRUE(!iotdata_kvr_add_flag(&kv, 0x01) && kv.overflow, "and a list without a buffer is an error as it ever was");
+
+    /* WHAT IS WRONG IN ANY KVR IS WRONG HERE: a text that no length can say, and a close without an open */
+    static char text[IOTDATA_TLV_STR_LEN_MAX + 2u];
+    memset(text, 'x', sizeof(text) - 1u);
+    iotdata_kvr_init_from(&kv, buf, sizeof(buf), 0);
+    ASSERT_TRUE(!iotdata_kvr_add_str(&kv, 0x01, text) && kv.overflow, "a text too long for a record");
+    iotdata_kvr_init_from(&kv, buf, sizeof(buf), 0);
+    ASSERT_TRUE(!iotdata_kvr_close(&kv) && kv.overflow, "and a close with no open");
+    PASS();
+}
+
 static void test_kv_raw_robustness(void) {
     TEST("kvr width mismatch, unknown-key skip, overflow, truncation");
 
@@ -2215,8 +2305,11 @@ static void test_node_variant_tlv(void) {
 
     /* LABELS: one per slot, each NUL-terminated, and index 0 is SLOT 0 rather than the variant */
     uint8_t nm[256];
-    const size_t nlen = iotdata_node_variant_encode_labels(def, nm, sizeof(nm));
+    size_t slot = 0;
+    const size_t nlen = iotdata_node_variant_encode_labels(def, &slot, nm, sizeof(nm));
     ASSERT_TRUE(nlen > 0, "labels encoded");
+    ASSERT_EQ(nlen, iotdata_node_variant_labels_length(def, 0), "as long as the list says it is");
+    ASSERT_EQ(slot, stated, "and all of it: the slot is left past the last one");
     for (size_t i = 0; i < stated; i++) {
         const char *const f = iotdata_node_variant_name_at(nm, nlen, i);
         const char *const want = (def->fields[i].label != NULL) ? def->fields[i].label : "";
@@ -2224,12 +2317,19 @@ static void test_node_variant_tlv(void) {
     }
     ASSERT_TRUE(iotdata_node_variant_name_at(nm, nlen, stated + 9u) == NULL, "past the end is not stated");
 
-    /* a tail that does not fit is DROPPED rather than failing the value: labels are descriptive */
+    /* WHAT DOES NOT FIT IS OWED, NOT DROPPED: a piece is whole labels, and the slot says where the next one starts */
     const size_t first_label_len = strlen((def->fields[0].label != NULL) ? def->fields[0].label : "") + 1u;
-    const size_t tight = iotdata_node_variant_encode_labels(def, nm, first_label_len);
+    slot = 0;
+    const size_t tight = iotdata_node_variant_encode_labels(def, &slot, nm, first_label_len);
     ASSERT_EQ(tight, first_label_len, "the first label alone still encodes");
-    ASSERT_TRUE(iotdata_node_variant_name_at(nm, tight, 1) == NULL, "and the rest are simply absent");
-    ASSERT_EQ(iotdata_node_variant_encode_labels(def, nm, 0), 0, "but no room at all is no value");
+    ASSERT_TRUE(iotdata_node_variant_name_at(nm, tight, 1) == NULL, "and the rest are not in this piece");
+    ASSERT_EQ(slot, 1, "but the caller is told that they are still to come");
+    const size_t rest = iotdata_node_variant_encode_labels(def, &slot, nm, sizeof(nm));
+    ASSERT_EQ(tight + rest, nlen, "and the two pieces are the whole list, with nothing between them");
+    ASSERT_TRUE(strcmp(iotdata_node_variant_name_at(nm, rest, 0), def->fields[1].label ? def->fields[1].label : "") == 0, "the second beginning with slot 1");
+    slot = 0;
+    ASSERT_EQ(iotdata_node_variant_encode_labels(def, &slot, nm, 0), 0, "no room at all is no value");
+    ASSERT_EQ(slot, 0, "and no progress");
 
     /* NAME: the variant's own, on a key of its own, which is the cheap question LABELS used to
        make expensive */
@@ -2584,6 +2684,7 @@ int main(void) {
     test_tlv_multiple();
     test_kv_raw_round_trip();
     test_kv_raw_nested();
+    test_kv_raw_in_parts();
     test_kv_raw_robustness();
     test_kv_raw_in_tlv();
     test_kv_string_round_trip();
