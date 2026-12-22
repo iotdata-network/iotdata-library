@@ -1155,6 +1155,104 @@ static void test_node_definitions(void) {
            it. That is what makes the proprietary half reachable too. */
         ASSERT_TRUE(iotdata_node_subject_is_type(types[i]), "a type is a subject");
     }
+    /* DIAGNOSTICS TAKES CONTROLS since 2026-12-21 (I.88), and the high nibble is the kind: 0x0* data,
+       0x1* control, 0x2* config. The widths are what a builder must send -- ENABLE and INJECT one
+       byte, CLEAR and DUMP variable because their value may be absent. */
+    ASSERT_TRUE(iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_TYPE) == IOTDATA_NODE_DIAGNOSTICS_KIND_DATA && iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_DATA) == IOTDATA_NODE_DIAGNOSTICS_KIND_DATA,
+                "diagnostics: TYPE and DATA are data");
+    ASSERT_TRUE(iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_ENABLE) == IOTDATA_NODE_DIAGNOSTICS_KIND_CONTROL && iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_CLEAR) == IOTDATA_NODE_DIAGNOSTICS_KIND_CONTROL &&
+                    iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_DUMP) == IOTDATA_NODE_DIAGNOSTICS_KIND_CONTROL && iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_INJECT) == IOTDATA_NODE_DIAGNOSTICS_KIND_CONTROL,
+                "diagnostics: the four verbs are controls");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_ENABLE), 1, "diagnostics: ENABLE is one byte");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_INJECT), 1, "diagnostics: INJECT is one byte");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_CLEAR), IOTDATA_NODE_WIDTH_VARIABLE, "diagnostics: CLEAR's stamp is optional");
+    ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_DUMP), IOTDATA_NODE_WIDTH_VARIABLE, "diagnostics: DUMP's span is optional");
+    /* THE CONTROLS IN MATT'S ORDER (stage 4f): 0x10 and up, ENABLE, TRACE, FETCH, DUMP, CLEAR, INJECT, and nothing after */
+    {
+        static const uint8_t controls[] = { IOTDATA_NODE_DIAGNOSTICS_ENABLE, IOTDATA_NODE_DIAGNOSTICS_TRACE, IOTDATA_NODE_DIAGNOSTICS_FETCH, IOTDATA_NODE_DIAGNOSTICS_DUMP, IOTDATA_NODE_DIAGNOSTICS_CLEAR, IOTDATA_NODE_DIAGNOSTICS_INJECT };
+        static const char *const names[] = { "enable", "trace", "fetch", "dump", "clear", "inject" };
+        for (size_t i = 0; i < sizeof(controls); i++) {
+            ASSERT_EQ(controls[i], 0x10 + (int)i, "diagnostics: the controls are 0x10 and up, in order");
+            ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, controls[i]) != NULL && strcmp(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, controls[i]), names[i]) == 0, "diagnostics: a control's name");
+        }
+        ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, (uint8_t)(IOTDATA_NODE_DIAGNOSTICS_INJECT + 1)) == NULL, "diagnostics: and no seventh control");
+    }
+    ASSERT_TRUE(iotdata_node_subject_from_name("recorder") < 0, "and RECORDER is no longer a subject anybody can name");
+    /* AND THE RECORDER'S SETTINGS, 0x2* (stage 1b): config by their nibble, named as the gateway's rows were, ENABLED one byte and the
+       three bounds four. The names are what `diag max-records` and `diag-set max-records=...` resolve, so a rename breaks a tool. */
+    {
+        static const struct {
+            uint8_t key;
+            const char *name;
+            int width;
+        } settings[] = {
+            { IOTDATA_NODE_DIAGNOSTICS_ENABLED, "enabled", 1 },
+            { IOTDATA_NODE_DIAGNOSTICS_MAX_SECONDS, "max-seconds", 4 }, /* before MAX_RECORDS since stage 4f */
+            { IOTDATA_NODE_DIAGNOSTICS_MAX_RECORDS, "max-records", 4 },
+            { IOTDATA_NODE_DIAGNOSTICS_MAX_BYTES, "max-bytes", 4 },
+            { IOTDATA_NODE_DIAGNOSTICS_DATA_DEFAULT, "data-default", 2 }, /* stage 3b as report-max; stage 4f */
+            { IOTDATA_NODE_DIAGNOSTICS_DETAIL, "detail", 2 },
+            { IOTDATA_NODE_DIAGNOSTICS_FILTER, "filter", IOTDATA_NODE_WIDTH_VARIABLE }, /* 2026-12-22: a string */
+        };
+        for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); i++) {
+            ASSERT_EQ(settings[i].key, 0x20 + (int)i, "diagnostics: the settings are 0x20 and up, in order");
+            ASSERT_TRUE(iotdata_node_diagnostics_key_kind(settings[i].key) == IOTDATA_NODE_DIAGNOSTICS_KIND_CONFIG, "diagnostics: a setting is config by its nibble");
+            ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, settings[i].key), settings[i].width, "diagnostics: a setting's width");
+            ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, settings[i].key) != NULL && strcmp(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, settings[i].key), settings[i].name) == 0,
+                        "diagnostics: a setting's name");
+            ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_DIAGNOSTICS, settings[i].name), (int)settings[i].key, "diagnostics: and the name finds the key");
+        }
+        ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, (uint8_t)(IOTDATA_NODE_DIAGNOSTICS_FILTER + 1)) == NULL, "diagnostics: and there is no eighth");
+        /* FILTER's grammar (2026-12-22): one sign for the list, 1..16 tags of 1..8 of A-Z 0-9 _, 48 at most -- every door asks this one function */
+        static const struct {
+            const char *text;
+            bool ok;
+        } filters[] = {
+            { "", true },       { "+FTX", true },       { "+FTX,FRX", true },  { "-ND,LC", true }, { "+A_1", true },        { "FTX", false },      { "+", false },
+            { "+FTX,", false }, { "+FTX,,FRX", false }, { "+FTX,-ND", false }, { "+ftx", false },  { "+ABCDEFGHI", false }, { "+FTX FRX", false }, { "*FTX", false },
+        };
+        for (size_t i = 0; i < sizeof(filters) / sizeof(filters[0]); i++)
+            ASSERT_TRUE((iotdata_node_diagnostics_filter_check(filters[i].text, strlen(filters[i].text)) == NULL) == filters[i].ok, "diagnostics: a filter is taken or refused by its grammar");
+        char longest[IOTDATA_NODE_DIAGNOSTICS_FILTER_MAX + 2u];
+        memset(longest, 0, sizeof(longest));
+        longest[0] = '-';
+        for (size_t i = 1; i < IOTDATA_NODE_DIAGNOSTICS_FILTER_MAX; i += 3u) /* "-AA,AA,...": 16 tags of two, 48 characters */
+            memcpy(&longest[i], (i + 3u < IOTDATA_NODE_DIAGNOSTICS_FILTER_MAX) ? "AA," : "AA", (i + 3u < IOTDATA_NODE_DIAGNOSTICS_FILTER_MAX) ? 3u : 2u);
+        ASSERT_TRUE(strlen(longest) == IOTDATA_NODE_DIAGNOSTICS_FILTER_MAX && iotdata_node_diagnostics_filter_check(longest, strlen(longest)) == NULL, "diagnostics: a filter of 48 characters and 16 tags is taken");
+        longest[strlen(longest)] = 'A';
+        ASSERT_TRUE(iotdata_node_diagnostics_filter_check(longest, strlen(longest)) != NULL, "diagnostics: and one character more is refused");
+    }
+    /* AND THE RECORDER'S STATE, 0x02..0x07 (stage 4b; in this order since stage 4f, with the clock among it): data by their nibble,
+       among the default keys -- and the records ONLY where DATA is named, which an empty selection does not do. The one place
+       "empty admits everything" is not the answer. */
+    {
+        static const struct {
+            uint8_t key;
+            const char *name;
+            int width;
+        } state[] = {
+            { IOTDATA_NODE_DIAGNOSTICS_STATE, "state", 1 }, { IOTDATA_NODE_DIAGNOSTICS_SYNC, "sync", IOTDATA_NODE_WIDTH_VARIABLE }, /* eight bytes, and a later field at the end */
+            { IOTDATA_NODE_DIAGNOSTICS_HELD, "held", 4 },   { IOTDATA_NODE_DIAGNOSTICS_OLDEST, "oldest", 4 },
+            { IOTDATA_NODE_DIAGNOSTICS_NEXT, "next", 4 }, /* stage 4e: what SYNC carried as its first field */
+            { IOTDATA_NODE_DIAGNOSTICS_MARK, "mark", 4 },
+        };
+        for (size_t i = 0; i < sizeof(state) / sizeof(state[0]); i++) {
+            ASSERT_EQ(state[i].key, 0x02 + (int)i, "diagnostics: the state is 0x02 and up, in order");
+            ASSERT_TRUE(iotdata_node_diagnostics_key_kind(state[i].key) == IOTDATA_NODE_DIAGNOSTICS_KIND_DATA, "diagnostics: the state is data by its nibble");
+            ASSERT_EQ(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, state[i].key), state[i].width, "diagnostics: the state's width");
+            ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, state[i].key) != NULL && strcmp(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, state[i].key), state[i].name) == 0, "diagnostics: the state's name");
+            ASSERT_EQ(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_DIAGNOSTICS, state[i].name), (int)state[i].key, "diagnostics: and the name finds the key");
+        }
+        ASSERT_TRUE(iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, (uint8_t)(IOTDATA_NODE_DIAGNOSTICS_MARK + 1)) == NULL, "diagnostics: and nothing after the mark");
+        ASSERT_TRUE(IOTDATA_NODE_DIAGNOSTICS_STATE_NOT_STARTED == 0 && IOTDATA_NODE_DIAGNOSTICS_STATE_RECORDING == 1 && IOTDATA_NODE_DIAGNOSTICS_STATE_STOPPED == 2, "diagnostics: not started, recording, stopped");
+        static const uint8_t data[] = { IOTDATA_NODE_DIAGNOSTICS_DATA }, sync[] = { IOTDATA_NODE_DIAGNOSTICS_SYNC }, both[] = { IOTDATA_NODE_DIAGNOSTICS_SYNC, IOTDATA_NODE_DIAGNOSTICS_DATA };
+        ASSERT_TRUE(!iotdata_node_diagnostics_names_data(NULL, 0u) && !iotdata_node_diagnostics_names_data(data, 0u), "diagnostics: an empty selection names no records");
+        ASSERT_TRUE(iotdata_node_select_has_key(NULL, 0u, IOTDATA_NODE_DIAGNOSTICS_DATA), "though it admits every key, DATA among them, as everywhere");
+        ASSERT_TRUE(iotdata_node_diagnostics_names_data(data, 1u) && iotdata_node_diagnostics_names_data(both, 2u), "diagnostics: one naming DATA does, alone or among others");
+        ASSERT_TRUE(!iotdata_node_diagnostics_names_data(sync, 1u), "and one naming anything else does not");
+        ASSERT_TRUE(!iotdata_node_diagnostics_names_data(NULL, 1u), "nor a length with no bytes behind it");
+    }
+
     /* SYSTEM_COUNT has to span exactly the named types: one short and a node sizing per-type state
        from it indexes off the end, one long and it reserves a slot for a type that does not exist.
        Adding a type without moving SYSTEM_LAST is the mistake this catches. */
@@ -1297,9 +1395,8 @@ static void test_node_definitions(void) {
        a subject was a subject whichever type carried it. Now only REQUEST carries one, so the claim
        is the opposite -- the range is the ONLY discriminator and it lives in one type. */
     ASSERT_TRUE(iotdata_node_subject_has_selection(IOTDATA_NODE_TLV_STATUS) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_STATUS), "a report subject is selected, not told");
-    ASSERT_TRUE(iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_NODE) && iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_MESH) && iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_RECORDER) &&
-                    iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_STORE),
-                "every subsystem bears verbs: NODE, MESH, RECORDER, STORE");
+    ASSERT_TRUE(iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_NODE) && iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_MESH) && iotdata_node_subject_has_action(IOTDATA_NODE_SUBJECT_STORE),
+                "every subsystem bears verbs: NODE, MESH, STORE (RECORDER's are DIAGNOSTICS keys since 2026-12-21, I.88)");
     ASSERT_TRUE(!iotdata_node_subject_has_action(IOTDATA_NODE_TLV_DIAGNOSTICS) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_CONTENT) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_STATUS),
                 "and a REPORT type bears none -- DIAGNOSTICS is what the RECORDER produces, not a thing you tell");
     ASSERT_TRUE(!iotdata_node_subject_has_action(IOTDATA_NODE_TLV_VERSION) && !iotdata_node_subject_has_action(IOTDATA_NODE_TLV_SETTINGS), "VERSION and SETTINGS do not, so a request misrouted into the CONTROL arm is refused");
@@ -1358,7 +1455,7 @@ static void test_node_definitions(void) {
 
     /* Every action is a VERB: there is no action that assigns a value, because a write belongs to
        a mutable TYPE. Two subjects may reuse a number precisely because the spaces are separate. */
-    ASSERT_EQ(IOTDATA_NODE_ACTION_NODE_REBOOT, IOTDATA_NODE_ACTION_DIAG_BBOX_ENABLE, "numbers are per-subject and may collide");
+    ASSERT_EQ(IOTDATA_NODE_ACTION_NODE_REBOOT, IOTDATA_NODE_ACTION_MESH_PEERS_UPDATE, "numbers are per-subject and may collide");
     ASSERT_TRUE(IOTDATA_NODE_ACTION_MESH_PEERS_DUMP < IOTDATA_NODE_ACTION_PROPRIETARY, "system actions are the lower half");
 
     /* SETTINGS is a reportable, mutable type: the protocol's own values, with the station id the
@@ -1701,6 +1798,171 @@ static void test_node_receive_tlv(void) {
     ASSERT_EQ(seen, 2, "both keys walked");
     ASSERT_TRUE((types & (uint16_t)(1u << IOTDATA_NODE_TLV_CONFIG)) != 0, "config accepted");
     ASSERT_TRUE((types & (uint16_t)(1u << IOTDATA_NODE_TLV_CONTENT)) == 0, "content declined");
+    PASS();
+}
+
+/* DIAGNOSTICS SYNC (I.88, stage 2c; ONE NUMBER since stage 4e) is packed positional like a manifest, and for the same
+   reason: a node encodes it and a gateway decodes it, so only a test of the bytes keeps the two honest. */
+static void test_node_diagnostics_sync(void) {
+    TEST("Node DIAGNOSTICS SYNC, the real time at uptime 0");
+
+    uint8_t buf[32];
+    const iotdata_node_diagnostics_sync_t put = { .epoch_ms = 0x0000019B2E3F4A5Bull };
+    ASSERT_EQ_U(iotdata_node_diagnostics_sync_encode(buf, sizeof(buf), &put), IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE, "eight bytes from a node that knows the real time");
+    ASSERT_TRUE(buf[0] == 0x00u && buf[2] == 0x01u && buf[7] == 0x5Bu, "all eight of the real time, big-endian");
+    iotdata_node_diagnostics_sync_t got = { 0 };
+    ASSERT_TRUE(iotdata_node_diagnostics_sync_decode(buf, IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE, &got) && got.epoch_ms == put.epoch_ms, "and it reads back to the last bit");
+
+    /* NO REAL TIME IS A SYNC OF 0, all eight bytes of it (stage 4g; it was no SYNC at all, which a reader could not tell
+       from a lost one): the node saying it does not know */
+    const iotdata_node_diagnostics_sync_t none = { .epoch_ms = 0u };
+    memset(buf, 0xEE, sizeof(buf));
+    ASSERT_EQ_U(iotdata_node_diagnostics_sync_encode(buf, sizeof(buf), &none), IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE, "eight bytes from a node that does not know the real time too");
+    ASSERT_TRUE(buf[0] == 0x00u && buf[3] == 0x00u && buf[7] == 0x00u && buf[IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE] == 0xEEu, "every one of them 0, and not a byte past them");
+    got.epoch_ms = 1u;
+    ASSERT_TRUE(iotdata_node_diagnostics_sync_decode(buf, IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE, &got) && got.epoch_ms == 0u, "and it reads back as 0: not known");
+
+    /* A LONGER VALUE IS READ FOR WHAT IS HERE: a field added later goes at the end, and an older reader passes it by */
+    (void)iotdata_node_diagnostics_sync_encode(buf, sizeof(buf), &put);
+    memset(&buf[IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE], 0xEE, 4u);
+    got.epoch_ms = 0u;
+    ASSERT_TRUE(iotdata_node_diagnostics_sync_decode(buf, IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE + 4u, &got) && got.epoch_ms == put.epoch_ms, "a longer value reads the same");
+    ASSERT_TRUE(!iotdata_node_diagnostics_sync_decode(buf, IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE - 1u, &got), "seven bytes are not a SYNC");
+    ASSERT_EQ_U(iotdata_node_diagnostics_sync_encode(buf, IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE - 1u, &put), 0u, "and one that does not fit is not written short");
+    const char *const name = iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_SYNC);
+    ASSERT_TRUE(name != NULL && strcmp(name, "sync") == 0, "and its name is sync");
+    PASS();
+}
+
+/* FETCH AND DUMP'S SPAN (I.88, stage 3a; stage 4f): where to start, and how many at most, each optional. The sign of `from` is
+   the whole question -- a number, or so many before the next -- so it is pinned at both ends of the range; and what is left
+   out is the node's DATA_DEFAULT, which the two resolvers are handed. */
+static void test_node_diagnostics_fetch(void) {
+    TEST("Node DIAGNOSTICS FETCH and DUMP's span, packed positional");
+
+    uint8_t buf[16];
+    const iotdata_node_diagnostics_span_t put = { .parts = 2u, .from = 0x01020304, .many = 0x0A0Bu };
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_encode(buf, sizeof(buf), &put), IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE, "from and many: six bytes");
+    ASSERT_TRUE(buf[0] == 0x01u && buf[3] == 0x04u && buf[4] == 0x0Au && buf[5] == 0x0Bu, "from, then many, both big-endian");
+    iotdata_node_diagnostics_span_t got;
+    ASSERT_TRUE(iotdata_node_diagnostics_span_decode(buf, IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE, &got) && got.parts == 2u && got.from == put.from && got.many == put.many, "and they read back");
+
+    /* A NEGATIVE FROM IS ITS TWO'S COMPLEMENT ON THE WIRE, and comes back negative at both ends of the range */
+    const int32_t froms[] = { -1, -20, -2147483647 - 1, 2147483647, 0 };
+    for (size_t i = 0; i < sizeof(froms) / sizeof(froms[0]); i++) {
+        const iotdata_node_diagnostics_span_t f = { .parts = 2u, .from = froms[i], .many = 1u };
+        (void)iotdata_node_diagnostics_span_encode(buf, sizeof(buf), &f);
+        ASSERT_TRUE(iotdata_node_diagnostics_span_decode(buf, IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE, &got) && got.from == froms[i], "a from of either sign reads back as itself");
+    }
+    const iotdata_node_diagnostics_span_t last = { .parts = 2u, .from = -20, .many = 20u };
+    (void)iotdata_node_diagnostics_span_encode(buf, sizeof(buf), &last);
+    ASSERT_TRUE(buf[0] == 0xFFu && buf[1] == 0xFFu && buf[2] == 0xFFu && buf[3] == 0xECu, "-20 is FF FF FF EC");
+
+    /* A LONGER VALUE IS READ FOR WHAT IS HERE; FIVE BYTES ARE A FROM; ONE TO THREE ARE NOTHING */
+    memset(&buf[IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE], 0xEE, 4u);
+    ASSERT_TRUE(iotdata_node_diagnostics_span_decode(buf, IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE + 4u, &got) && got.parts == 2u && got.from == -20 && got.many == 20u, "a longer value is read for what is here");
+    ASSERT_TRUE(iotdata_node_diagnostics_span_decode(buf, 5u, &got) && got.parts == 1u && got.from == -20, "five bytes are a from, and a byte too few for a many");
+    ASSERT_TRUE(!iotdata_node_diagnostics_span_decode(buf, 3u, &got) && !iotdata_node_diagnostics_span_decode(buf, 1u, &got), "one to three bytes are no from, and refused");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_encode(buf, IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE - 1u, &put), 0u, "and one that does not fit is not written short");
+
+    /* EACH OPTIONAL (stage 4f): from alone is four bytes, nothing is nothing, and a many of 0 is a many like any other on the wire */
+    const iotdata_node_diagnostics_span_t from_alone = { .parts = 1u, .from = -20, .many = 99u }, none = { .parts = 0u, .from = 5, .many = 5u };
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_encode(buf, sizeof(buf), &from_alone), 4u, "from alone: four bytes, and the many left out");
+    ASSERT_TRUE(iotdata_node_diagnostics_span_decode(buf, 4u, &got) && got.parts == 1u && got.from == -20 && got.many == 0u, "and it reads back as from alone");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_encode(buf, sizeof(buf), &none), 0u, "nothing given is nothing written");
+    ASSERT_TRUE(iotdata_node_diagnostics_span_decode(NULL, 0u, &got) && got.parts == 0u, "and nothing reads as nothing given");
+    const iotdata_node_diagnostics_span_t every = { .parts = 2u, .from = 0, .many = 0u };
+    (void)iotdata_node_diagnostics_span_encode(buf, sizeof(buf), &every);
+    ASSERT_TRUE(iotdata_node_diagnostics_span_decode(buf, 6u, &got) && got.parts == 2u && got.many == 0u, "a many of 0 reads back: it is every record, and no longer refused");
+
+    /* WHERE IT STARTS: a number as it is, counted back from the next, or -- with no from -- the MARK (stage 4f) */
+    const uint16_t dflt = 8u;
+#define START_AT(from_, next_) iotdata_node_diagnostics_span_start(&(const iotdata_node_diagnostics_span_t){ .parts = 1u, .from = (from_) }, (next_), 1000u, dflt)
+    ASSERT_EQ_U(START_AT(1123, 500u), 1123u, "a number is where it starts, even past the next");
+    ASSERT_EQ_U(START_AT(0, 500u), 0u, "and 0 is before every record");
+    ASSERT_EQ_U(START_AT(-20, 1123u), 1103u, "-20 is twenty numbers before the next");
+    ASSERT_EQ_U(START_AT(-1, 1123u), 1122u, "-1 is the newest alone");
+    ASSERT_EQ_U(START_AT(-20, 20u), 0u, "as far back as there are numbers is from the oldest");
+    ASSERT_EQ_U(START_AT(-20, 7u), 0u, "and further back is too");
+    ASSERT_EQ_U(START_AT(-2147483647 - 1, 4294967295u), 2147483647u, "INT32_MIN is counted without overflowing");
+#undef START_AT
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_start(&none, 1123u, 1100u, dflt), 1100u, "no from is the MARK, whatever `from` holds: what is new since the last scheduled report");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_start(&none, 1123u, 1123u, dflt), 1123u, "a mark at the next number is nothing new, and starts there");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_start(&none, 1123u, 0u, dflt), 1115u, "a mark that is lost is the newest DATA_DEFAULT, as a scheduled report's is");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_start(&none, 1123u, 1124u, dflt), 1115u, "and so is one past the next number, which nothing could reach");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_start(&none, 5u, 0u, dflt), 0u, "and from the oldest where there are fewer numbers than that");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_start(&from_alone, 1123u, 1100u, dflt), 1103u, "a from said is the from -- -20, twenty before the next -- whatever the mark");
+    /* AND HOW MANY: DATA_DEFAULT where no many is said, every record for a many of 0, and the many otherwise */
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_many(&none, dflt), 8u, "no many, nothing at all: DATA_DEFAULT");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_many(&from_alone, dflt), 8u, "no many after a from: DATA_DEFAULT, whatever `many` holds");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_many(&last, dflt), 20u, "a many is what is sent");
+    ASSERT_EQ_U(iotdata_node_diagnostics_span_many(&every, dflt), UINT32_MAX, "and a many of 0 is every record there is");
+
+    const char *const name = iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_FETCH);
+    ASSERT_TRUE(name != NULL && strcmp(name, "fetch") == 0, "and its name is fetch");
+    ASSERT_EQ_U(iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_FETCH), IOTDATA_NODE_DIAGNOSTICS_KIND_CONTROL, "and it is a control");
+
+    /* AND TRACE (stage 4d): a control too, of two bytes -- the seconds */
+    const char *const traced = iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_TRACE);
+    ASSERT_TRUE(traced != NULL && strcmp(traced, "trace") == 0, "trace's name is trace");
+    ASSERT_EQ_U(iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_TRACE), IOTDATA_NODE_DIAGNOSTICS_KIND_CONTROL, "and it is a control");
+    ASSERT_EQ_U(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_TRACE), 2u, "of two bytes, the seconds");
+    PASS();
+}
+
+/* CLEAR CARRIES ITS NUMBER (stage 4c): an optional `until`. Empty is every record, which is what the bare word always sent --
+   so the codec writes nothing for it. DUMP's span is FETCH's since stage 4f, and is tested there. */
+static void test_node_diagnostics_clear_dump(void) {
+    TEST("node: diagnostics CLEAR until (I.88, stage 4c)");
+    uint8_t buf[8];
+    iotdata_node_diagnostics_clear_t c = { .all = false, .until = 0x01020304u }, cg;
+    ASSERT_EQ_U(iotdata_node_diagnostics_clear_encode(buf, sizeof(buf), &c), IOTDATA_NODE_DIAGNOSTICS_CLEAR_SIZE, "CLEAR until: four bytes");
+    ASSERT_TRUE(buf[0] == 0x01 && buf[3] == 0x04, "big-endian, as every number here");
+    ASSERT_TRUE(iotdata_node_diagnostics_clear_decode(buf, 4u, &cg) && !cg.all && cg.until == 0x01020304u, "and it reads back");
+    ASSERT_TRUE(iotdata_node_diagnostics_clear_decode(buf, 6u, &cg) && cg.until == 0x01020304u, "a longer value for its first four");
+    const iotdata_node_diagnostics_clear_t all = { .all = true, .until = 7u };
+    ASSERT_EQ_U(iotdata_node_diagnostics_clear_encode(buf, sizeof(buf), &all), 0u, "all of them is nothing written, as the bare word always was");
+    ASSERT_TRUE(iotdata_node_diagnostics_clear_decode(NULL, 0u, &cg) && cg.all && cg.until == 0u, "and nothing reads as all of them");
+    ASSERT_TRUE(!iotdata_node_diagnostics_clear_decode(buf, 1u, &cg) && !iotdata_node_diagnostics_clear_decode(buf, 3u, &cg), "one to three bytes are no number, and refused");
+    ASSERT_EQ_U(iotdata_node_diagnostics_clear_encode(buf, 3u, &c), 0u, "and one that does not fit is not written short");
+
+    PASS();
+}
+
+/* THE NUMBER A RECORD CARRIES (stage 3b), which a node reads off each record it reports to know how far its
+   scheduled reports have got: read over a length, so a DATA value that is no string is read as safely as one. */
+static void test_node_diagnostics_record_number(void) {
+    TEST("Node DIAGNOSTICS record number, DATA_DEFAULT and DETAIL");
+
+    uint32_t n = 0;
+    const char *const nd = "ND,1695:8052633,6,4,0,,184,";
+    ASSERT_TRUE(iotdata_node_diagnostics_record_number(nd, strlen(nd), &n) && n == 1695u, "the digits between the comma and the colon");
+    const char *const big = "FRX,4294967295:1,0x001";
+    ASSERT_TRUE(iotdata_node_diagnostics_record_number(big, strlen(big), &n) && n == 4294967295u, "the largest number there is");
+    const char *const huge = "FRX,4294967296:1,0x001";
+    ASSERT_TRUE(!iotdata_node_diagnostics_record_number(huge, strlen(huge), &n), "and one past it is not a number");
+    const char *const old = "FRX,1766300000123,0x001,13889";
+    ASSERT_TRUE(!iotdata_node_diagnostics_record_number(old, strlen(old), &n), "a stamp with no colon carries no number");
+    const char *const none[] = { "", "ND", "ND,", "ND,:5", "ND,x1:5", "ND,12" };
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++)
+        ASSERT_TRUE(!iotdata_node_diagnostics_record_number(none[i], strlen(none[i]), &n), "and neither does a line cut short or malformed");
+    /* OVER ITS LENGTH AND NOT TO A NUL: the colon past the length is not read */
+    ASSERT_TRUE(!iotdata_node_diagnostics_record_number(nd, 7u, &n), "a value that ends before the colon has no number");
+    ASSERT_TRUE(iotdata_node_diagnostics_record_number(nd, 8u, &n) && n == 1695u, "and one that ends at it has");
+    ASSERT_TRUE(!iotdata_node_diagnostics_record_number(NULL, 4u, &n) && !iotdata_node_diagnostics_record_number(nd, strlen(nd), NULL), "and nothing is read from or into nothing");
+
+    const char *const name = iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_DATA_DEFAULT);
+    ASSERT_TRUE(name != NULL && strcmp(name, "data-default") == 0, "data-default is the setting's name");
+    ASSERT_TRUE(iotdata_node_tlv_key_from_name(IOTDATA_NODE_TLV_DIAGNOSTICS, "report-max") < 0, "and report-max, its name until stage 4f, names nothing");
+    ASSERT_EQ_U(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_DATA_DEFAULT), 2u, "two bytes wide");
+    ASSERT_EQ_U(iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_DATA_DEFAULT), IOTDATA_NODE_DIAGNOSTICS_KIND_CONFIG, "and a setting");
+    const char *const detail = iotdata_node_tlv_key_name(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_DETAIL);
+    ASSERT_TRUE(detail != NULL && strcmp(detail, "detail") == 0, "detail is the next setting's name");
+    ASSERT_EQ_U(iotdata_node_tlv_key_width(IOTDATA_NODE_TLV_DIAGNOSTICS, IOTDATA_NODE_DIAGNOSTICS_DETAIL), 2u, "two bytes wide too");
+    ASSERT_EQ_U(iotdata_node_diagnostics_key_kind(IOTDATA_NODE_DIAGNOSTICS_DETAIL), IOTDATA_NODE_DIAGNOSTICS_KIND_CONFIG, "and a setting too");
+    ASSERT_EQ_U(IOTDATA_NODE_DIAGNOSTICS_DETAIL_ALL, IOTDATA_NODE_DIAGNOSTICS_DETAIL_FRAMES_TX | IOTDATA_NODE_DIAGNOSTICS_DETAIL_PAGES | IOTDATA_NODE_DIAGNOSTICS_DETAIL_FRAMES_RX,
+                "whose bits are frames sent, pages and frames heard, and no others");
+    ASSERT_EQ_U(IOTDATA_NODE_DIAGNOSTICS_DETAIL_FRAMES_TX, 0x0001u, "frames sent the bit FRAMES had, so a DETAIL kept before I.90 means what it did of them");
     PASS();
 }
 
@@ -2698,6 +2960,10 @@ int main(void) {
     test_node_status_tlv();
     test_node_receive_tlv();
     test_node_content_manifest();
+    test_node_diagnostics_sync();
+    test_node_diagnostics_fetch();
+    test_node_diagnostics_clear_dump();
+    test_node_diagnostics_record_number();
     test_node_content_manifest_refusals();
     test_node_content_ranges();
     test_node_content_chunks();

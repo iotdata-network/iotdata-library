@@ -640,8 +640,9 @@ static inline bool iotdata_node_variant_selected(const uint8_t *const sel, const
  * decides how to parse a value, and the two things are different nouns because they ARE different
  * nouns. You do not clear a report; you clear the RECORDER that produces it.
  *
- * SO A SUBSYSTEM IS NAMED FOR THE THING OPERATED ON, never for the report it feeds. RECORDER is the
- * blackbox, whose report is DIAGNOSTICS; STORE is the content store, whose report is CONTENT. The
+ * SO A SUBSYSTEM IS NAMED FOR THE THING OPERATED ON, never for the report it feeds. STORE is the
+ * content store, whose report is CONTENT; RECORDER was the blackbox, whose report is DIAGNOSTICS,
+ * until its verbs moved into DIAGNOSTICS itself (2026-12-21, I.88). The
  * node's own station and filter tables are NODE's, because any node that hears traffic has them and
  * they are not a mesh concept -- which is the same reasoning that put FILTERS in STATUS's any-node
  * key range rather than its mesh one.
@@ -649,7 +650,10 @@ static inline bool iotdata_node_variant_selected(const uint8_t *const sel, const
 
 #define IOTDATA_NODE_SUBJECT_NODE              0x40 /* the node itself: reboot, reset, identity, its tables */
 #define IOTDATA_NODE_SUBJECT_MESH              0x41 /* the mesh: peers                                      */
-#define IOTDATA_NODE_SUBJECT_RECORDER          0x42 /* the diagnostic recorder, whose report is DIAGNOSTICS  */
+/* 0x42 WAS RECORDER until 2026-12-21, the diagnostic recorder's subject. Its verbs are keys of
+   DIAGNOSTICS itself now (0x10 and up, see DIAGNOSTICS keys), so that a node that keeps no recorder
+   leaves no hole here (I.88). The number is free, and is not to be handed to anything else in a
+   hurry: a node built before the move still reads it as the recorder. */
 #define IOTDATA_NODE_SUBJECT_STORE             0x43 /* the content store, whose report is CONTENT            */
 #define IOTDATA_NODE_SUBJECT_PROPRIETARY       0x80
 
@@ -733,8 +737,8 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * ACTIONS
  *
  * An action is scoped by its SUBJECT, exactly as a key is scoped by its type and an event id by
- * the report it belongs to. The RECORDER's `enable` and MESH's `peers-clear` cannot collide because
- * they share no namespace.
+ * the report it belongs to. NODE's `reboot` and MESH's `peers-update` cannot collide because they
+ * share no namespace.
  *
  *   0x00..0x7F  the subject's own
  *   0x80..0xFF  proprietary
@@ -744,19 +748,20 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
  * device's. This range once had a COMMON band at 0x00..0x0F for set-trigger and get-trigger, which
  * were writes wearing a command's clothes; they are SETTINGS keys now, and the band went with them.
  *
- * AND EVERY ACTION HANGS OFF A SUBSYSTEM (0x40..0x7F), NOT OFF A REPORT TYPE (2026-12-06). Four
- * groups, and the macro prefix is the SHORTHAND rather than the subject's spelling in two cases:
+ * AND EVERY ACTION HANGS OFF A SUBSYSTEM (0x40..0x7F), NOT OFF A REPORT TYPE (2026-12-06). Three
+ * groups, and the macro prefix is the SHORTHAND rather than the subject's spelling in one case:
  *
  *   NODE      (0x40)  ACTION_NODE_*       reboot, reset, rollback, and the node's own two tables
  *   MESH      (0x41)  ACTION_MESH_*       peers
- *   RECORDER  (0x42)  ACTION_DIAG_*       the blackbox: enable, clear, dump
  *   STORE     (0x43)  ACTION_CONTENT_*    the content store: list, delete, validate, ota, offers
  *
- * THE TWO SHORTHANDS ARE DELIBERATE AND NOT A LEFTOVER. `ACTION_DIAG_BBOX_CLEAR` is a verb of the
- * RECORDER whose report is DIAGNOSTICS, and `ACTION_CONTENT_DELETE` a verb of the STORE whose
- * report is CONTENT. Renaming them is a sweep of seventeen files for no change of meaning, and it
- * belongs with the TLV-name question rather than ahead of it -- so the subject is stated here, once,
- * and the names were left alone.
+ * THERE WERE FOUR until 2026-12-21: RECORDER (0x42), ACTION_DIAG_*, the blackbox's enable, clear,
+ * dump and inject. Those are keys of DIAGNOSTICS itself now (I.88) -- see DIAGNOSTICS keys.
+ *
+ * THE SHORTHAND IS DELIBERATE AND NOT A LEFTOVER. `ACTION_CONTENT_DELETE` is a verb of the STORE
+ * whose report is CONTENT. Renaming it is a sweep for no change of meaning, and it belongs with the
+ * TLV-name question rather than ahead of it -- so the subject is stated here, once, and the name
+ * was left alone.
  *
  * NODE'S TABLE VERBS WERE RENUMBERED, which is the one wire change in this regrouping. They were
  * scoped to STATUS and numbered from 0x00, while NODE's own verbs were ALSO numbered from 0x00 --
@@ -780,17 +785,13 @@ static inline bool iotdata_node_tlv_is_reportable(const uint8_t type) {
 #define IOTDATA_NODE_RESET_FACTORY             0x00 /* wipe everything                          */
 #define IOTDATA_NODE_RESET_DEFAULTS            0x01 /* configuration back to default            */
 
-/* --- RECORDER actions (subject 0x42) ---------------------------------------------------------
- * The recorder's words. Its REPORT is DIAGNOSTICS (0x06), which is why the macros read DIAG; the
- * thing being told is the recorder, which is why the subject does not. */
-#define IOTDATA_NODE_ACTION_DIAG_BBOX_ENABLE   0x00 /* args: u8 0=stop 1=start, [u8 category]   */
-#define IOTDATA_NODE_ACTION_DIAG_BBOX_CLEAR    0x01 /* args: optional u32 stamp (idempotent)    */
-#define IOTDATA_NODE_ACTION_DIAG_BBOX_DUMP     0x02 /* to the node's own console                */
-#define IOTDATA_NODE_ACTION_DIAG_INJECT        0x03 /* args: u8 byte count -- raw bytes STRAIGHT AT THE RADIO */
-/* 0x03 NOW HOLDS INJECT (above); THE NEXT FREE RECORDER CODE IS 0x04. This note used to read
-   "0x03 is free" and was left standing when INJECT took the slot -- a wire-visible header claiming
-   a live code was unused, which is how two verbs end up sharing a number. Corrected 2026-12-13.
-   The history is kept because the REASON is still the rule. The cart window used to be here, and
+/* --- RECORDER actions: RETIRED 2026-12-21 ----------------------------------------------------
+ * ENABLE 0x00, CLEAR 0x01, DUMP 0x02 and INJECT 0x03 under subject 0x42 are DIAGNOSTICS' own keys
+ * now, 0x10..0x13 in the same order (I.88): the recorder is told what to do in the TLV that carries
+ * its records, so a node that keeps no recorder leaves no hole in REQUEST. ENABLE lost its
+ * `[u8 category]` on the way, which nothing had ever read.
+ *
+ * THE CART WINDOW'S HISTORY IS KEPT, because the REASON is still the rule. The cart window used to be here, and
    it was never a recorder verb: it opens and closes a node's AVAILABILITY window -- the side Pi and modem a relay switches 5V to. It arrived
    as diagnostic instrumentation, travelled with the recorder's verbs when they moved onto
    subsystems, and the giveaway was that the gateway does not implement it at all. A verb no second
@@ -1743,7 +1744,7 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  *                            an inventory to one subject -- see THE SUBJECT IS THE KEY)
  *   STATUS       key, u8      a GROUP mask               PERSIST             [scope][key]*
  *   CONFIG       row id, u16  ALL | WRITTEN              --                  [scope][id:u16]*
- *   DIAGNOSTICS  --           a SEVERITY FLOOR [tbd]     a CATEGORY [tbd]    -- (see below)
+ *   DIAGNOSTICS  key, u8      a SEVERITY FLOOR [tbd]     a CATEGORY [tbd]    [key]*  (see below)
  *   CONTENT      object, u24  manifests | items          a KIND              [scope][id:u24]*
  *   DISCRIM.     --           n/a -- not reportable      n/a                 n/a
  *   SETTINGS     key, u8      a KEY WINDOW               --                  [key]*
@@ -1755,11 +1756,13 @@ static inline void iotdata_node_entry_put_age_s(uint8_t *const row, const size_t
  * VARIANT's keys are [flavour:3][variant:4], so a window addresses one flavour's variants: a base
  * of 0x10 with a mask of 0b111 is the labels of variants 0, 1 and 2, and index 15 is all of them.
  *
- * DIAGNOSTICS TAKES NO SELECTION and is not an omission: its two keys are TYPE and DATA, and TYPE
- * is the HEADER that says what the DATA is. They are a framing pair rather than independent parts,
- * so narrowing to one of them yields records with no statement of what they are, or a statement
- * over nothing. What DIAGNOSTICS wants to narrow by is the severity floor and the category, and
- * both are still [NOT DEFINED YET].
+ * DIAGNOSTICS TOOK NO SELECTION until 2026-12-21, and that was no omission while its keys were TYPE
+ * and DATA alone: TYPE is the HEADER that says what the DATA is, so narrowing to one of them yielded
+ * records with no statement of what they are, or a statement over nothing. Its SETTINGS (0x2*) are
+ * parts of their own (I.88), so it takes a key list now as every kvr subject does -- and TYPE is not
+ * one of the parts: it leads every answer, whatever was named. DATA names the records. An empty
+ * selection is TYPE, the settings and the records. What a RULE would narrow by is still the severity
+ * floor and the category, and both are still [NOT DEFINED YET] (I.86(g)).
  *
  * ---------------------------------------------------------------------------------------
  * TABLE 2b: PER SUBJECT -- the scope and specific vocabularies, what is seeded, and WHY
@@ -2268,13 +2271,158 @@ static inline bool iotdata_node_settings_walk_next(iotdata_node_settings_walk_t 
 /* -------------------------------------------------------------------------
  * DIAGNOSTICS keys (0x06)
  *
- * TYPE says what the accompanying DATA is (which record set, or which slice of it); DATA carries
- * the records themselves. A node emits as many of these as it chooses per packet -- one record or
- * several -- and splits across packets however suits it.
+ * BOTH WAYS SINCE 2026-12-21 (I.88), as CONTROL is. FROM a node it carries the records; TO a node
+ * it carries the recorder's own controls, which were REQUEST's subject RECORDER (0x42) until then.
+ * Matt's reason: diagnostics are a narrow special case, and a node that keeps none should be able
+ * to leave them out altogether without leaving holes in REQUEST, CONTROL, CONFIG or SETTINGS -- and
+ * a recorder of another shape should be able to bring keys of its own.
+ *
+ * THE HIGH NIBBLE SAYS WHAT KIND OF KEY IT IS, with room left in each:
+ *
+ *   0x0*  DATA     what the recorder holds: the system it is, and its records
+ *   0x1*  CONTROL  a verb done to the recorder, sent to a node
+ *   0x2*  CONFIG   a setting of the recorder
+ *
+ * TYPE IS A FACT ABOUT THE NODE, AND ASKED FOR AS ANY OTHER IS (stage 4g, 2026-12-22). It says which system
+ * the node keeps, and so what its DATA holds, and it never changes: so it goes where it is asked for --
+ * named, or among an empty selection's default keys -- and not on every answer (Matt: "TYPE can be
+ * obtained and then it is known to be a fixed property of the node. we don't need to waste bandwidth to
+ * send it all the time when it is always invariant"). Nor does a control carry one: a key sent to a node
+ * is its own recorder's, and a TYPE sent to one is a DATA key sent down, counted unknown as any is.
+ * Until stage 4g TYPE led every answer and every control, and a key with no TYPE ahead of it was
+ * unknown -- a safeguard dropped on purpose ("this does lower a bit of safeguard, but this is
+ * diagnostics and i think it's appropriate"). DATA carries the records themselves -- as many per
+ * packet as the node chooses, split across packets however suits it. SYNC is what places the records
+ * in it, where the node knows the real time, and NEXT says how far they have got: each goes where it
+ * is asked for (stage 4e).
+ *
+ * A CONTROL IS COUNTED AS ANY COMMAND IS: `commands`, `refused` or `unknown` in STATUS, by the one
+ * walk every node layer shares (iotdata_node_diagnostics_walk_*, in the platform's iotdata_node_control.h).
+ * So is a SETTING written to a node, which is what a refusal names when a value is out of range.
+ * A NODE THAT KEEPS NO RECORDER counts every control and setting unknown, a FETCH among them, and
+ * answers a REQUEST empty (stage 4g; it counted the whole TLV unreceivable until then). Matt's line:
+ * "REQUEST is kind of a discovery, so an empty response says there's nothing there. but trying to use
+ * the functionality if it doesn't exist is an error".
+ *
+ * A SETTING TRAVELS BOTH WAYS: written TO a node by a DIAGNOSTICS that carries it, and read FROM one
+ * by a REQUEST that names it, or by an empty one.
+ *
+ * AN EMPTY SELECTION IS THE DEFAULT KEYS, AND THE RECORDS ARE NOT AMONG THEM (I.88, stage 4b). Asked
+ * for nothing in particular, a node says what its recorder IS: its TYPE, its clock (SYNC, 0 where it
+ * does not know the real time), its state (STATE, HELD, OLDEST, NEXT, MARK) and its settings -- enough to decide what
+ * to ask for next, and to place what comes. The records come only where DATA is named: a REQUEST naming it gets the newest DATA_DEFAULT of them, a schedule's rule
+ * naming it what is new since the last such report, and a FETCH whatever window it says. The whole
+ * store is a FETCH from 0 of many 0. On a node that keeps four thousand records it is hours on the air, and an
+ * empty question is not where anybody means that. iotdata_node_diagnostics_names_data() is the test.
  * ----------------------------------------------------------------------- */
 
-#define IOTDATA_NODE_DIAGNOSTICS_TYPE          0x00 /* u8, IOTDATA_NODE_DIAGNOSTICS_TYPE_* -- what DATA holds */
-#define IOTDATA_NODE_DIAGNOSTICS_DATA          0x01 /* bytes: the records (blackbox CSV lines)           */
+/* THE KEYS AS MATT'S TABLE NUMBERS THEM (I.88, stage 4f, 2026-12-21): a wire change, made together with stage 4e's and
+   before either ran, so nothing outside the lab ever spoke the numbers before it. */
+#define IOTDATA_NODE_DIAGNOSTICS_TYPE         0x00 /* u8, IOTDATA_NODE_DIAGNOSTICS_TYPE_* -- the system, and what DATA holds */
+#define IOTDATA_NODE_DIAGNOSTICS_DATA         0x01 /* bytes: the records (blackbox CSV lines), from a node   */
+#define IOTDATA_NODE_DIAGNOSTICS_STATE        0x02 /* u8, IOTDATA_NODE_DIAGNOSTICS_STATE_*: whether it records, from a node */
+#define IOTDATA_NODE_DIAGNOSTICS_SYNC         0x03 /* u64: the real time at uptime 0, 0 if unknown: below   */
+#define IOTDATA_NODE_DIAGNOSTICS_HELD         0x04 /* u32: how many records it holds, from a node          */
+#define IOTDATA_NODE_DIAGNOSTICS_OLDEST       0x05 /* u32: the number of the oldest it holds; 0 for none   */
+#define IOTDATA_NODE_DIAGNOSTICS_NEXT         0x06 /* u32: the number its next record will carry           */
+#define IOTDATA_NODE_DIAGNOSTICS_MARK         0x07 /* u32: the number its next scheduled report begins at  */
+
+#define IOTDATA_NODE_DIAGNOSTICS_ENABLE       0x10 /* u8: 0 stops recording, 1 starts it -- for this boot   */
+#define IOTDATA_NODE_DIAGNOSTICS_TRACE        0x11 /* u16 seconds: the frame trace, to the node's own console; 0 stops it: see below */
+#define IOTDATA_NODE_DIAGNOSTICS_FETCH        0x12 /* [from i32[, many u16]]: records, answered on the air: see below */
+#define IOTDATA_NODE_DIAGNOSTICS_DUMP         0x13 /* [from i32[, many u16]]: records, to the node's own console: see below */
+#define IOTDATA_NODE_DIAGNOSTICS_CLEAR        0x14 /* [until u32]: up to and including that number; empty, all of them: see below */
+#define IOTDATA_NODE_DIAGNOSTICS_INJECT       0x15 /* u8 byte count, 1..255: raw bytes STRAIGHT AT THE RADIO */
+
+/* THE RECORDER'S SETTINGS (I.88, stage 1b, 2026-12-21). They were CONFIG rows 0x48..0x4B, which only
+   the reference gateway had and read once, at its start. Every node with a recorder has them now:
+   applied when written, and kept across a restart -- in the node's state, or on a host in the
+   configuration it already writes. MAX_SECONDS is a setting where the recorder is written down by
+   time, which is every node's since 2026-12-22 (I.88 (7)); a build that writes its own down, and
+   none does now, has no such number, so it neither reports the key nor takes it.
+   DATA_DEFAULT (stage 3b as REPORT_MAX; stage 4f, Matt's design) is how many records go where nobody
+   said how many: a REQUEST naming DATA gets the newest so many, a FETCH or a DUMP without a `many` so
+   many, and a scheduled report so many at most from where the last left off. A `many` that is said is
+   what is sent, and a `many` of 0 is every record. The setting itself takes no 0, which would make
+   saying nothing mean a node's whole store. */
+#define IOTDATA_NODE_DIAGNOSTICS_ENABLED      0x20 /* u8: 0 or 1 -- whether it records, now and from every start */
+#define IOTDATA_NODE_DIAGNOSTICS_MAX_SECONDS  0x21 /* u32: how long a record may wait to be written down; 0 = at once */
+#define IOTDATA_NODE_DIAGNOSTICS_MAX_RECORDS  0x22 /* u32: records kept before the oldest goes; 0 = no limit */
+#define IOTDATA_NODE_DIAGNOSTICS_MAX_BYTES    0x23 /* u32: bytes kept, every record together, on every store (a host: its files together); 0 = no limit */
+#define IOTDATA_NODE_DIAGNOSTICS_DATA_DEFAULT 0x24 /* u16: records sent where no count is given, 1..65535: see above */
+#define IOTDATA_NODE_DIAGNOSTICS_DETAIL       0x25 /* u16: what is recorded beyond the default, a bit each: see below the kinds */
+#define IOTDATA_NODE_DIAGNOSTICS_FILTER       0x26 /* string, 0..48: which records are kept, by their tags; empty, all: see below the kinds */
+
+/* THE KIND OF A KEY, which is its high nibble -- asked as a question so that no reader repeats the
+   mask, and so that a key added at 0x16 or 0x26 is the right kind without anybody saying so. */
+#define IOTDATA_NODE_DIAGNOSTICS_KIND_DATA    0x00
+#define IOTDATA_NODE_DIAGNOSTICS_KIND_CONTROL 0x10
+#define IOTDATA_NODE_DIAGNOSTICS_KIND_CONFIG  0x20
+
+static inline uint8_t iotdata_node_diagnostics_key_kind(const uint8_t key) {
+    return (uint8_t)(key & 0xF0u);
+}
+
+/* DETAIL: WHAT THE RECORDER RECORDS BEYOND ITS DEFAULT (2026-12-21, Matt's design), a bit each, so that more
+   can be had where more is needed without every node recording everything all the time. A frame carries
+   flags of its own on its way to the radio (IOTDATA_NODE_FRAME_FLAG_*, in the platform's recorder): a module
+   may have one recorded whatever this says, and DIAGNOSTICS has its own answers NOT recorded -- "there's no
+   need to make a debug output about the debug output" -- unless PAGES asks for exactly that.
+     FRAMES_TX  every frame the node sends is recorded (FTX), a relay's forwards among them, and not only those
+                a module flags.
+     PAGES      every page of an answer is recorded, any subject's -- its BUILD and its TRANSMIT -- and its frame.
+                By default an answer leaves one record, the one of its asking: the REQUEST, the console's command,
+                the FETCH, or the rule that fired. A page that fails is recorded whatever this says.
+     FRAMES_RX  every frame the node hears is recorded (FRX).
+   THE FRAMES ARE THE RADIO'S, every one whatever is in it: a relay forwards what it does not look inside, so a
+   module's frames of its own are the module's to record. Both are on by default in a development build and off in
+   a release one. Until I.90 (2026-12-22) FRAMES was 0x0001 and the frames sent alone, frames heard being recorded
+   whatever it said; it is the frames sent still, so a DETAIL kept with it means what it did of those. */
+#define IOTDATA_NODE_DIAGNOSTICS_DETAIL_FRAMES_TX 0x0001u
+#define IOTDATA_NODE_DIAGNOSTICS_DETAIL_PAGES     0x0002u
+#define IOTDATA_NODE_DIAGNOSTICS_DETAIL_FRAMES_RX 0x0004u
+#define IOTDATA_NODE_DIAGNOSTICS_DETAIL_ALL       0x0007u /* every bit defined: a value with any other is refused */
+
+/* FILTER: WHICH RECORDS ARE KEPT, BY THEIR TAGS (2026-12-22, Matt's design). APPLIED AS EACH RECORD IS WRITTEN, never
+   as one is read, and a clear's own record whatever it says: a node keeps it as it keeps its other settings, answers
+   with it, and NODE/RESET defaults it. DETAIL is its sibling -- what is recorded beyond the default -- and this is what
+   of it is kept. One sign for the whole list, so that it is one rule and not an order of them:
+     (empty)    every record, the default
+     +FTX,FRX   only these tags
+     -ND,LC     every tag but these
+   A tag is 1..8 of A-Z, 0-9 and _, as the recorder's own tags are, and there are at most 16 of them, none empty; the
+   whole is at most 48 characters, so that it fits beside the rest of a first page. A list with no sign is refused, as
+   is anything else that is not this, with the reason. A string on the air, with no terminator: its length is its own. */
+#define IOTDATA_NODE_DIAGNOSTICS_FILTER_MAX       48u
+#define IOTDATA_NODE_DIAGNOSTICS_FILTER_TAG_MAX   8u
+#define IOTDATA_NODE_DIAGNOSTICS_FILTER_TAGS_MAX  16u
+
+/* NULL WHERE IT IS ONE, OR WHY IT IS NOT. `len` characters, with no terminator owed: as it comes off the air. Here and
+   not in the recorder, so that every door that takes one -- the air, a console, a host's configuration -- asks the same
+   question. */
+static inline const char *iotdata_node_diagnostics_filter_check(const char *const text, const size_t len) {
+    if (len == 0u)
+        return NULL;
+    if (len > IOTDATA_NODE_DIAGNOSTICS_FILTER_MAX)
+        return "filter is at most 48 characters";
+    if (text[0] != '+' && text[0] != '-')
+        return "filter begins with + (only these tags) or - (every tag but these)";
+    size_t tags = 0u, run = 0u;
+    for (size_t i = 1u; i <= len; i++) {
+        if (i == len || text[i] == ',') {
+            if (run == 0u)
+                return "a filter's tags are not empty: +TAG,TAG or -TAG,TAG";
+            if (++tags > IOTDATA_NODE_DIAGNOSTICS_FILTER_TAGS_MAX)
+                return "a filter has at most 16 tags";
+            run = 0u;
+        } else if ((text[i] >= 'A' && text[i] <= 'Z') || (text[i] >= '0' && text[i] <= '9') || text[i] == '_') {
+            if (++run > IOTDATA_NODE_DIAGNOSTICS_FILTER_TAG_MAX)
+                return "a filter's tag is 1..8 characters";
+        } else
+            return "a filter's tags are A-Z, 0-9 and _, with one sign for the whole list";
+    }
+    return NULL;
+}
 
 /* WHAT `DATA` HOLDS. The name is the KEY's, with the member appended, so the family and the field
    that carries it cannot drift apart -- and so that a `grep IOTDATA_NODE_DIAGNOSTICS_TYPE` returns
@@ -2286,7 +2434,229 @@ static inline bool iotdata_node_settings_walk_next(iotdata_node_settings_walk_t 
    cost was to a reader and to a sweep, and it was going to be paid by whoever added the second
    value from the wire spec and found it landing in the middle of five unrelated macros. Renamed
    BEFORE that commit rather than during it. */
-#define IOTDATA_NODE_DIAGNOSTICS_TYPE_BLACKBOX 0x00 /* blackbox records, CSV as stored          */
+#define IOTDATA_NODE_DIAGNOSTICS_TYPE_BLACKBOX     0x00 /* blackbox records, CSV as stored          */
+
+/* WHAT `STATE` SAYS (I.88, stage 4b): whether the recorder can be read, and whether it is adding to what it
+   holds. NOT_STARTED is a recorder that did not start this boot -- off from the node's start, or one that
+   failed to -- which holds nothing it can read (NEVER until stage 4f; the value is the same). STOPPED was started and then stopped by ENABLE 0: what it holds
+   can still be read, and nothing is added to it. With HELD, OLDEST and NEXT beside it, a reader has the
+   whole range it may FETCH: OLDEST up to NEXT less one.
+   A RECORDER THAT NEVER OPENED TAKES CLEAR AND DUMP ALL THE SAME (stage 4c): there is nothing to clear and
+   nothing to dump, and saying so is the answer -- where it was UNKNOWN, which says there is no such key. */
+#define IOTDATA_NODE_DIAGNOSTICS_STATE_NOT_STARTED 0x00
+#define IOTDATA_NODE_DIAGNOSTICS_STATE_RECORDING   0x01
+#define IOTDATA_NODE_DIAGNOSTICS_STATE_STOPPED     0x02
+
+/* SYNC: THE REAL TIME AT WHICH THE RECORDER'S CLOCK READ 0 (I.88, stage 2c; stage 4e, 2026-12-21, Matt's
+ * design). Every class stamps a record `seq:up_ms` -- its number, and the node's uptime since it was last
+ * POWERED ON (I.86(h)) -- so a record says WHICH and WHEN-SINCE-POWER-ON, and nothing at all about the
+ * real time, which most nodes never know. SYNC is the one number that turns the second into the real time:
+ *
+ *     [0..7]  epoch_ms  u64  the real time, ms since 1970 UTC, at which the uptime was 0
+ *
+ * SO A RECORD OF THIS POWER-ON stamped `up` was written at epoch_ms + up. A node works it out as it is
+ * asked, from its clock and its uptime read together -- backwards, so the records it wrote before it knew
+ * the time are placed as well -- and A NODE THAT HAS NEVER KNOWN THE REAL TIME SAYS SO, WITH A SYNC OF 0
+ * (stage 4g; it sent none at all until then, and Matt: "asking for sync and not getting it could be implied
+ * as it is missing, lost or so on -- using all 0s or all 1s says something: i don't have it"). Its
+ * records are read on their uptime alone, which is enough for a diagnostic. A record from before this
+ * power-on (the uptime falls back where a power-on was) is not placed by this SYNC, only ordered by its
+ * number.
+ * NOT ON EVERY ANSWER (stage 4e): SYNC goes where it is asked for, as NEXT does -- among an empty
+ * selection's default keys, and on a rule's report where its scope names it -- and not ahead of every
+ * page of records, which a reader that asked once does not need told again. Ask, and use it thereafter.
+ * BIG-ENDIAN AND POSITIONAL, as a manifest is: a value longer than this is read for what is here and
+ * its tail ignored, so a field added later goes at the end. */
+#define IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE         8u
+typedef struct {
+    uint64_t epoch_ms; /* the real time at uptime 0; 0: the node does not know the real time, and says so */
+} iotdata_node_diagnostics_sync_t;
+
+/* Returns the length written, or 0 if it does not fit. A SYNC OF 0 IS WRITTEN as any other is, eight bytes of it, because
+   it is the node saying it does not know the real time (stage 4g) -- until then it wrote nothing, and a reader that asked
+   could not tell "not known" from "lost". Never cut short, since a clock with half its bytes is a different clock. */
+static inline size_t iotdata_node_diagnostics_sync_encode(uint8_t *const buf, const size_t size, const iotdata_node_diagnostics_sync_t *const s) {
+    if (!buf || !s || size < (size_t)IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE)
+        return 0;
+    iotdata_node_entry_put_u64(buf, 0, s->epoch_ms);
+    return (size_t)IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE;
+}
+
+/* Read one back: false for a value too short to be one. Anything past eight bytes is a later field this
+   reader does not know. */
+static inline bool iotdata_node_diagnostics_sync_decode(const uint8_t *const val, const size_t vlen, iotdata_node_diagnostics_sync_t *const out) {
+    if (!val || !out || vlen < (size_t)IOTDATA_NODE_DIAGNOSTICS_SYNC_SIZE)
+        return false;
+    out->epoch_ms = iotdata_node_entry_get_u64(val, 0);
+    return true;
+}
+
+/* FETCH AND DUMP: A SPAN OF RECORDS, BY NUMBER (I.88, stages 3a and 4c; I.82(a); stage 4f, 2026-12-21, Matt's design).
+ * FETCH is answered on the air, as a REQUEST is -- the records, oldest first -- and DUMP prints them on
+ * the node's own console. Both say which records in the same words, each of them optional, and a word left out takes
+ * a default -- "they can specify all two, one or no arguments, and in each case, anything missing uses a default":
+ *
+ *     (empty)                                   from the MARK, DATA_DEFAULT of them: what is new since the last scheduled report
+ *     [0..3]  from  i32                         from that number on, DATA_DEFAULT of them
+ *     [0..3]  from  i32, [4..5]  many  u16      from that number on, `many` of them; 0 for every one there is
+ *
+ *     from  0 and up: the record numbered so, and those after it (0 and 1: the oldest held)
+ *           below 0: that many numbers before the next, so -20 is the last twenty
+ *
+ * SO "THE LAST TWENTY" IS from -20 many 20, and "from n, ten at a time" is from n many 10: a reader that has everything
+ * up to n asks from n+1 next, and paces itself by `many`. That is the high-water mark, in a reader's hands (Matt,
+ * 2026-12-21). EVERYTHING IS from 0 many 0, which has to be said: from a node that keeps thousands of records it is
+ * hours on the air, and never what saying nothing means.
+ * SAYING NOTHING IS "WHAT IS NEW SINCE THE LAST SCHEDULED REPORT" (Matt, 2026-12-21: "the case of FETCH with no from, should
+ * use MARK" -- "so a periodically reporting sensor could be asked an empty FETCH which will just return X many records since
+ * the last periodic report. then the next periodic report will continue"). It begins at the MARK and takes DATA_DEFAULT: the
+ * window the next scheduled report would send, or -- with the mark lost, as a cold start's is -- the newest DATA_DEFAULT, as
+ * that report's is then. AND IT MOVES THE MARK, as that report's pages would (Matt, the same day: "a FETCH should advance the
+ * MARK. a periodic report could also be lost as well. there's nothing special about periodic vs. FETCH. if the recipient
+ * detects a missing sequence, it can re-request"): so the next report, or the next FETCH that says nothing, continues after
+ * it, and saying nothing again and again walks the series DATA_DEFAULT at a time. A FETCH that gives a `from` is the
+ * re-request, and moves nothing; nor does a DUMP, whatever it says -- "it is more like debug logging".
+ * A NUMBER AND NOT A PLACE IN THE STORE, so that the question means the same whatever a node has thrown out in between;
+ * a negative one is counted back from NEXT, which a reader that wants to see what it was counted from asks for (stage
+ * 4e). A number a node skipped (a record it could not write) is simply not there, so the last twenty can be nineteen.
+ * An absolute `from` reaches 2^31 - 1, which at sixteen records a minute is some 255 years.
+ * BIG-ENDIAN AND POSITIONAL, as SYNC is: a value is read for what is there, so five bytes are a `from` and a byte this
+ * reader does not know, and a narrower question (a tag, a time) can go after `many`. One to three bytes are no `from`,
+ * and refused. */
+#define IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE 6u /* a `from` and a `many`: the most a span says */
+typedef struct {
+    uint8_t parts; /* how many were given: 0 none, 1 from alone, 2 from and many */
+    int32_t from;
+    uint16_t many; /* 0: every record there is */
+} iotdata_node_diagnostics_span_t;
+
+/* Returns the length written, 0, 4 or 6 as `parts` says: so 0 is the empty value, and 0 too where it does not fit --
+   a caller that gave a `from` checks for more. */
+static inline size_t iotdata_node_diagnostics_span_encode(uint8_t *const buf, const size_t size, const iotdata_node_diagnostics_span_t *const s) {
+    if (!buf || !s || s->parts == 0u)
+        return 0;
+    const size_t len = (s->parts >= 2u) ? (size_t)IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE : 4u;
+    if (size < len)
+        return 0;
+    iotdata_node_entry_put_u32(buf, 0, (uint32_t)s->from); /* two's complement on the wire, and a conversion C defines */
+    if (s->parts >= 2u)
+        iotdata_node_entry_put_u16(buf, 4, s->many);
+    return len;
+}
+
+/* Read one back: false only for a value that is not empty and too short for a `from`. The sign comes back without a
+   conversion C leaves to the compiler: a word with its top bit set is the negative whose complement it is. */
+static inline bool iotdata_node_diagnostics_span_decode(const uint8_t *const val, const size_t vlen, iotdata_node_diagnostics_span_t *const out) {
+    if (!out || (vlen > 0u && (!val || vlen < 4u)))
+        return false;
+    *out = (iotdata_node_diagnostics_span_t){ .parts = (vlen == 0u) ? 0u : (vlen < (size_t)IOTDATA_NODE_DIAGNOSTICS_SPAN_SIZE) ? 1u : 2u };
+    if (out->parts > 0u) {
+        const uint32_t u = iotdata_node_entry_get_u32(val, 0);
+        out->from = (u & 0x80000000u) ? -(int32_t)(~u) - 1 : (int32_t)u;
+    }
+    if (out->parts > 1u)
+        out->many = iotdata_node_entry_get_u16(val, 4);
+    return true;
+}
+
+/* THE NUMBER A SPAN STARTS AT, given the number the node's next record will carry, its MARK and its DATA_DEFAULT. No `from`
+   is the MARK (stage 4f) -- or, where the mark is lost (0, or past the next number, which nothing should make), the newest
+   DATA_DEFAULT, counted back as -DATA_DEFAULT would be, as a scheduled report's is. A `from` further back than there are
+   numbers starts at the oldest, and INT32_MIN is counted without overflowing. */
+static inline uint32_t iotdata_node_diagnostics_span_start(const iotdata_node_diagnostics_span_t *const s, const uint32_t next, const uint32_t mark, const uint16_t data_default) {
+    if (s->parts == 0u && mark != 0u && mark <= next)
+        return mark;
+    const int32_t from = (s->parts == 0u) ? -(int32_t)data_default : s->from;
+    if (from >= 0)
+        return (uint32_t)from;
+    const uint32_t back = (uint32_t)(-(from + 1)) + 1u;
+    return next > back ? next - back : 0u;
+}
+
+/* AND HOW MANY IT TAKES AT MOST: DATA_DEFAULT where it says no `many`, and every record there is -- UINT32_MAX -- for a
+   `many` of 0. */
+static inline uint32_t iotdata_node_diagnostics_span_many(const iotdata_node_diagnostics_span_t *const s, const uint16_t data_default) {
+    if (s->parts < 2u)
+        return data_default;
+    return (s->many == 0u) ? UINT32_MAX : (uint32_t)s->many;
+}
+
+/* CLEAR: EVERY RECORD UP TO AND INCLUDING A NUMBER, OR ALL OF THEM (I.88, stage 4c). Its value, which was a
+ * stamp nothing read:
+ *
+ *     (empty)         every record the node holds
+ *     [0..3]  until  u32  every record numbered `until` or less, and none after it
+ *
+ * SO A READER THAT HOLDS EVERYTHING UP TO Y CLEARS UNTIL Y, and the node keeps only what it has not been
+ * read for -- the other half of the high-water mark a FETCH from Y+1 is. An `until` at or past the newest
+ * is all of them, and 0 is none, since no record carries 0. What is cleared is gone to every reader; a
+ * store that cannot unwrite part of itself -- a flash log is erased a sector at a time -- holds it until its
+ * oldest are thrown out in the ordinary way, and the count a node states is of what can still be read.
+ * Positional, as FETCH's is: a longer value is read for its first four bytes. */
+#define IOTDATA_NODE_DIAGNOSTICS_CLEAR_SIZE 4u
+typedef struct {
+    bool all;       /* the value was empty: every record */
+    uint32_t until; /* or those numbered this or less */
+} iotdata_node_diagnostics_clear_t;
+
+/* Returns the length written: 0 for every record, which is the empty value, and 0 too where it does not fit
+   -- so a caller asking for a number checks for four. */
+static inline size_t iotdata_node_diagnostics_clear_encode(uint8_t *const buf, const size_t size, const iotdata_node_diagnostics_clear_t *const c) {
+    if (!buf || !c || c->all || size < (size_t)IOTDATA_NODE_DIAGNOSTICS_CLEAR_SIZE)
+        return 0;
+    iotdata_node_entry_put_u32(buf, 0, c->until);
+    return (size_t)IOTDATA_NODE_DIAGNOSTICS_CLEAR_SIZE;
+}
+
+/* False for a value that is neither empty nor long enough to be a number. */
+static inline bool iotdata_node_diagnostics_clear_decode(const uint8_t *const val, const size_t vlen, iotdata_node_diagnostics_clear_t *const out) {
+    if (!out || (vlen > 0u && (!val || vlen < (size_t)IOTDATA_NODE_DIAGNOSTICS_CLEAR_SIZE)))
+        return false;
+    out->all = (vlen == 0u);
+    out->until = out->all ? 0u : iotdata_node_entry_get_u32(val, 0);
+    return true;
+}
+
+/* DUMP: THE RECORDS TO THE NODE'S OWN CONSOLE (I.88, stage 4c), and on the air nothing but the node's `ok`. It takes
+ * the span FETCH takes, read the same way (stage 4f): nothing is from the MARK, as a FETCH's nothing is, and
+ * the whole store is from 0 many 0. But it never MOVES the mark, where a FETCH that says nothing does (Matt:
+ * "DUMP should be different though, since it is more like debug logging, so it shouldn't advance MARK"). Until stage 4f a DUMP of nothing was the whole store and a `from` alone ran to the
+ * newest; consistency with FETCH is worth more than the shorter way of saying "all of it" at a console. */
+
+/* TRACE: THE DECODED FRAME TRACE, FOR SO MANY SECONDS (I.88, stage 4d; I.63). One line per frame the node
+ * sends or hears, to its OWN console -- what a packet capture gives, taken apart by the library's own
+ * decoders. It was a console's switch only, and a sensor had no door to it at all: a build knob
+ * (TRACE_FROM_BOOT) stood in, which traced from boot and could not be stopped.
+ *
+ *     [0..1]  seconds  u16   how long from now, 1..65535 (some eighteen hours); 0 stops it
+ *
+ * ALWAYS FOR A TIME over the air, never "on": a trace is verbose enough to matter on a slow console, and one
+ * left running by a message that was lost would run until somebody reached the node. A console may still
+ * say `on`, where the person who said it is there to say `off`. Applied at once, and kept in RAM only: a
+ * restart ends it, as it ends every other diagnostic a run might leave behind. */
+
+/* THE NUMBER A RECORD CARRIES: the digits between its tag's comma and its stamp's colon, as in
+   `ND,1695:8052633,6,4,...`. False for one that carries none -- a store holds what it held, and the
+   reference gateway's stamps before 2026-12-21 were wall-clock milliseconds with no number. Over
+   `len` bytes and not to a NUL, because a DATA value is not a string. A node reads it to know how far
+   its scheduled reports have got (stage 3b), and a reader to know which records it holds. */
+static inline bool iotdata_node_diagnostics_record_number(const char *const rec, const size_t len, uint32_t *const number) {
+    if (!rec || !number)
+        return false;
+    size_t i = 0;
+    while (i < len && rec[i] != ',')
+        i++;
+    if (++i >= len || rec[i] < '0' || rec[i] > '9')
+        return false;
+    uint64_t v = 0;
+    for (; i < len && rec[i] >= '0' && rec[i] <= '9'; i++)
+        if ((v = v * 10u + (uint64_t)(rec[i] - '0')) > UINT32_MAX)
+            return false;
+    if (i >= len || rec[i] != ':')
+        return false;
+    *number = (uint32_t)v;
+    return true;
+}
 
 /* -------------------------------------------------------------------------
  * CONTENT keys (0x07)
@@ -2305,7 +2675,7 @@ static inline bool iotdata_node_settings_walk_next(iotdata_node_settings_walk_t 
  * ----------------------------------------------------------------------- */
 
 /* Expected value width in bytes; 0 means variable (string or opaque bytes). */
-#define IOTDATA_NODE_WIDTH_VARIABLE            0
+#define IOTDATA_NODE_WIDTH_VARIABLE 0
 
 typedef struct {
     uint8_t key;
@@ -2452,6 +2822,29 @@ static const iotdata_node_keydef_t iotdata_node_tlv_keys_settings[] = {
 static const iotdata_node_keydef_t iotdata_node_tlv_keys_diagnostics[] = {
     { IOTDATA_NODE_DIAGNOSTICS_TYPE, 1, "type" },
     { IOTDATA_NODE_DIAGNOSTICS_DATA, IOTDATA_NODE_WIDTH_VARIABLE, "data" },
+    /* THE RECORDER'S STATE, from a node: among the default keys, so an empty question is answered with it (stage 4b) */
+    { IOTDATA_NODE_DIAGNOSTICS_STATE, 1, "state" },
+    { IOTDATA_NODE_DIAGNOSTICS_SYNC, IOTDATA_NODE_WIDTH_VARIABLE, "sync" }, /* eight bytes, and a later field at the end */
+    { IOTDATA_NODE_DIAGNOSTICS_HELD, 4, "held" },
+    { IOTDATA_NODE_DIAGNOSTICS_OLDEST, 4, "oldest" },
+    { IOTDATA_NODE_DIAGNOSTICS_NEXT, 4, "next" },
+    { IOTDATA_NODE_DIAGNOSTICS_MARK, 4, "mark" },
+    /* THE CONTROLS, which travel TO a node (I.88). VARIABLE where a value may be absent or shorter: FETCH's and DUMP's
+       two numbers and CLEAR's one are each optional, so a fixed width would refuse the ordinary case. */
+    { IOTDATA_NODE_DIAGNOSTICS_ENABLE, 1, "enable" },
+    { IOTDATA_NODE_DIAGNOSTICS_TRACE, 2, "trace" },
+    { IOTDATA_NODE_DIAGNOSTICS_FETCH, IOTDATA_NODE_WIDTH_VARIABLE, "fetch" }, /* 0, 4 or 6 bytes: [from i32[, many u16]] */
+    { IOTDATA_NODE_DIAGNOSTICS_DUMP, IOTDATA_NODE_WIDTH_VARIABLE, "dump" },   /* the same */
+    { IOTDATA_NODE_DIAGNOSTICS_CLEAR, IOTDATA_NODE_WIDTH_VARIABLE, "clear" }, /* 0 or 4 bytes: [until u32] */
+    { IOTDATA_NODE_DIAGNOSTICS_INJECT, 1, "inject" },
+    /* THE SETTINGS, which travel both ways: written TO a node, and read FROM one (I.88, stage 1b) */
+    { IOTDATA_NODE_DIAGNOSTICS_ENABLED, 1, "enabled" },
+    { IOTDATA_NODE_DIAGNOSTICS_MAX_SECONDS, 4, "max-seconds" },
+    { IOTDATA_NODE_DIAGNOSTICS_MAX_RECORDS, 4, "max-records" },
+    { IOTDATA_NODE_DIAGNOSTICS_MAX_BYTES, 4, "max-bytes" },
+    { IOTDATA_NODE_DIAGNOSTICS_DATA_DEFAULT, 2, "data-default" }, /* stage 3b as report-max; stage 4f */
+    { IOTDATA_NODE_DIAGNOSTICS_DETAIL, 2, "detail" },
+    { IOTDATA_NODE_DIAGNOSTICS_FILTER, IOTDATA_NODE_WIDTH_VARIABLE, "filter" }, /* a string, 0..48 (2026-12-22) */
 };
 
 static inline const char *iotdata_node_tlv_name(const uint8_t type) {
@@ -2516,8 +2909,6 @@ static inline const char *iotdata_node_subject_name(const uint8_t subject) {
         return "node";
     case IOTDATA_NODE_SUBJECT_MESH:
         return "mesh";
-    case IOTDATA_NODE_SUBJECT_RECORDER:
-        return "recorder";
     case IOTDATA_NODE_SUBJECT_STORE:
         return "store";
     default:
@@ -2532,8 +2923,6 @@ static inline int iotdata_node_subject_from_name(const char *const want) {
         return (int)IOTDATA_NODE_SUBJECT_NODE;
     if (_iotdata_node_name_same("mesh", want))
         return (int)IOTDATA_NODE_SUBJECT_MESH;
-    if (_iotdata_node_name_same("recorder", want))
-        return (int)IOTDATA_NODE_SUBJECT_RECORDER;
     if (_iotdata_node_name_same("store", want))
         return (int)IOTDATA_NODE_SUBJECT_STORE;
     return iotdata_node_tlv_from_name(want);
@@ -2789,6 +3178,14 @@ static inline bool iotdata_node_select_has_key(const uint8_t *const sel, const s
         if (sel[i] == key)
             return true;
     return false;
+}
+
+/* WHETHER A DIAGNOSTICS SELECTION ASKS FOR THE RECORDS, which only one that NAMES DATA does (I.88, stage 4b).
+   Empty is the default keys, as it is everywhere, and the records are not among them: see the DIAGNOSTICS
+   keys above. So this is the one place "empty admits everything" is not the answer, and it is a function so
+   that the three layers which build the answer ask one question rather than repeat the exception. */
+static inline bool iotdata_node_diagnostics_names_data(const uint8_t *const sel, const size_t sellen) {
+    return sel != NULL && sellen > 0u && iotdata_node_select_has_key(sel, sellen, IOTDATA_NODE_DIAGNOSTICS_DATA);
 }
 
 /* THERE WAS A SELECTION TEST FOR A 16-BIT ID HERE, and it is gone (2026-12-06).
